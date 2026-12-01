@@ -2,30 +2,6 @@
 // Demo store for manual review and wordpress.org screenshots. Reserved .example domains only.
 require_once '/wordpress/wp-load.php';
 
-$hosts = array(
-	'erp.harbor-supply.example' => array( 503, 'Service Unavailable' ),
-	'crm.harbor-supply.example' => array( 200, 'OK' ),
-	'3pl.harbor-supply.example' => array( 200, 'OK' ),
-);
-add_filter( 'pre_http_request', static function ( $pre, $args, $url ) use ( $hosts ) {
-	$host = (string) wp_parse_url( $url, PHP_URL_HOST );
-	if ( isset( $hosts[ $host ] ) ) {
-		return array( 'headers' => array(), 'body' => '', 'response' => array( 'code' => $hosts[ $host ][0], 'message' => $hosts[ $host ][1] ), 'cookies' => array(), 'filename' => null );
-	}
-	return $pre;
-}, 10, 3 );
-
-// Keep alert emails as files instead of sending them (screenshot 4 shows the real HTML).
-add_filter( 'pre_wp_mail', static function ( $pre, $atts ) {
-	if ( is_dir( '/demo/out' ) || mkdir( '/demo/out' ) ) {
-		$base = '/demo/out/alert-' . microtime( true );
-		$html = false !== strpos( implode( "\n", (array) $atts['headers'] ), 'text/html' );
-		file_put_contents( $base . ( $html ? '.html' : '.txt' ), $atts['message'] );
-		file_put_contents( $base . '.meta.txt', 'To: ' . implode( ', ', (array) $atts['to'] ) . "\nSubject: " . $atts['subject'] . "\n" );
-	}
-	return true;
-}, 10, 2 );
-
 update_option( 'blogname', 'Harbor Supply Co.' );
 update_option( 'timezone_string', 'Europe/Berlin' );
 update_option( 'woocommerce_coming_soon', 'no' );
@@ -53,17 +29,49 @@ function demo_order( $first, $last, $total ) {
 	return $o->get_id();
 }
 
-$order = demo_order( 'Maya', 'Fischer', 84.50 );
-$erp   = demo_webhook( 'ERP order import', 'order.created', 'https://erp.harbor-supply.example/api/orders' );
-$crm   = demo_webhook( 'CRM deals sync', 'order.updated', 'https://crm.harbor-supply.example/woo/deals' );
-$tpl   = demo_webhook( 'Fulfilment export', 'order.updated', 'https://3pl.harbor-supply.example/inbound' );
-for ( $i = 0; $i < 12; $i++ ) { wc_get_webhook( $crm )->deliver( $order ); }
-for ( $i = 0; $i < 9; $i++ ) { wc_get_webhook( $tpl )->deliver( $order ); }
-for ( $i = 0; $i < 7; $i++ ) { wc_get_webhook( $erp )->deliver( $order ); }
-foreach ( array( array( 'Liam', 'Novak', 129.00 ), array( 'Sofia', 'Marin', 46.90 ), array( 'Noah', 'Berg', 212.40 ), array( 'Emma', 'Weiss', 58.00 ) ) as $c ) {
-	demo_order( $c[0], $c[1], $c[2] );
+function demo_orders( array $customers ) {
+	$ids = array();
+	foreach ( $customers as $c ) {
+		$ids[] = demo_order( $c[0], $c[1], $c[2] );
+	}
+	return $ids;
 }
+function demo_receiver( $host, $code ) {
+	update_option( 'demo_hosts', array_merge( get_option( 'demo_hosts', array() ), array( $host => $code ) ) );
+}
+function demo_deliver( $webhook_id, array $orders, $code ) {
+	$host = wp_parse_url( wc_get_webhook( $webhook_id )->get_delivery_url(), PHP_URL_HOST );
+	demo_receiver( $host, $code );
+	foreach ( $orders as $order_id ) {
+		wc_get_webhook( $webhook_id )->deliver( $order_id );
+	}
+}
+
+$orders = demo_orders( array( array( 'Maya', 'Fischer', 84.50 ), array( 'Jonas', 'Keller', 132.00 ), array( 'Clara', 'Rossi', 59.90 ), array( 'Lukas', 'Brandt', 240.75 ), array( 'Ines', 'Duarte', 76.20 ), array( 'Tom', 'Larsen', 118.00 ), array( 'Anna', 'Wolf', 45.30 ) ) );
+$ledger = demo_webhook( 'Accounting sync', 'order.updated', 'https://ledger.harbor-supply.example/woo' );
+$crm    = demo_webhook( 'CRM deals sync', 'order.updated', 'https://crm.harbor-supply.example/woo/deals' );
+$tpl    = demo_webhook( 'Fulfilment export', 'order.updated', 'https://3pl.harbor-supply.example/inbound' );
+$erp    = demo_webhook( 'ERP order import', 'order.created', 'https://erp.harbor-supply.example/api/orders' );
+
+demo_deliver( $crm, array_merge( $orders, array_slice( $orders, 0, 5 ) ), 200 );
+demo_deliver( $tpl, $orders, 200 );
+// A streak that healed by itself, then a single failure.
+demo_deliver( $ledger, array_slice( $orders, 0, 4 ), 502 );
+WWFW_Monitor::dispatch_alerts();
+sleep( 2 );
+demo_deliver( $ledger, array( $orders[4] ), 200 );
+WWFW_Monitor::dispatch_alerts();
+demo_deliver( $ledger, array( $orders[5] ), 504 );
+demo_deliver( $ledger, array( $orders[6] ), 200 );
+// Failing right now, still active.
+demo_deliver( $tpl, array_slice( $orders, 0, 4 ), 502 );
+// Seven failed deliveries disable the webhook, then four more orders come in.
+demo_deliver( $erp, $orders, 503 );
+sleep( 1 );
+demo_orders( array( array( 'Liam', 'Novak', 129.00 ), array( 'Sofia', 'Marin', 46.90 ), array( 'Noah', 'Berg', 212.40 ), array( 'Emma', 'Weiss', 58.00 ) ) );
 WWFW_Monitor::run_checks();
+// The ERP works again, so "Send again" can be tried in the demo. The fulfilment service still fails.
+demo_receiver( 'erp.harbor-supply.example', 200 );
 
 // Telegram configured after the alert went out, so the screen shows a saved (masked) token without a fake send result.
 update_option(

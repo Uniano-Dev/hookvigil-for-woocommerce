@@ -58,7 +58,7 @@ class WWFW_Incidents {
 	}
 
 	/**
-	 * Incidents of one webhook (open and closed), newest first.
+	 * Outages of one webhook (disabled or failing, open and closed), newest first.
 	 *
 	 * @param int $webhook_id Webhook ID.
 	 * @return array[]
@@ -68,10 +68,27 @@ class WWFW_Incidents {
 			array_filter(
 				self::all(),
 				static function ( $incident ) use ( $webhook_id ) {
-					return 'webhook_disabled' === $incident['type'] && (int) $incident['webhook_id'] === (int) $webhook_id;
+					return in_array( $incident['type'], array( 'webhook_disabled', 'webhook_failing' ), true ) && (int) $incident['webhook_id'] === (int) $webhook_id;
 				}
 			)
 		);
+	}
+
+	/**
+	 * End of the last outage of a webhook before an incident: [ last log row ID, timestamp ].
+	 *
+	 * @param array $incident Incident, or an array with webhook_id only to look at all closed ones.
+	 * @return int[]
+	 */
+	public static function previous_end( array $incident ) {
+		$end = array( 0, 0 );
+		foreach ( self::for_webhook( (int) $incident['webhook_id'] ) as $other ) {
+			$earlier = ! isset( $incident['opened_at'] ) || (int) $other['opened_at'] < (int) $incident['opened_at'];
+			if ( $other['closed_at'] && $earlier && (int) $other['closed_at'] > $end[1] ) {
+				$end = array( isset( $other['last_row'] ) ? (int) $other['last_row'] : 0, (int) $other['closed_at'] );
+			}
+		}
+		return $end;
 	}
 
 	/**
@@ -117,6 +134,10 @@ class WWFW_Incidents {
 			),
 			$data
 		);
+		// Key and opening time identify an incident.
+		while ( self::find( $incident['key'], $incident['opened_at'] ) ) {
+			++$incident['opened_at'];
+		}
 
 		$list = self::all();
 		array_unshift( $list, $incident );
@@ -127,24 +148,44 @@ class WWFW_Incidents {
 	/**
 	 * Close the open incident for a key.
 	 *
-	 * @param string $key Key.
+	 * @param string $key    Key.
+	 * @param bool   $notify Send a recovery notice if the problem was reported.
 	 * @return bool True when an incident was closed.
 	 */
-	public static function close( $key ) {
+	public static function close( $key, $notify = true ) {
 		$list    = self::all();
 		$changed = false;
 		foreach ( $list as $i => $incident ) {
 			if ( $incident['key'] === $key && empty( $incident['closed_at'] ) ) {
 				$list[ $i ]['closed_at'] = time();
 				// A recovery notice only makes sense if someone was told about the problem.
-				$list[ $i ]['alert_pending'] = $incident['last_alert_at'] ? 'recovered' : '';
-				$changed                     = true;
+				$list[ $i ]['alert_pending'] = ( $notify && $incident['last_alert_at'] ) ? 'recovered' : '';
+				if ( ! empty( $incident['webhook_id'] ) ) {
+					$list[ $i ]['last_row'] = WWFW_Delivery_Log::last_row();
+				}
+				$changed = true;
 			}
 		}
 		if ( $changed ) {
 			self::save( $list );
 		}
 		return $changed;
+	}
+
+	/**
+	 * Remove the open incident of a key (it became part of another one).
+	 *
+	 * @param string $key Key.
+	 */
+	public static function remove( $key ) {
+		self::save(
+			array_filter(
+				self::all(),
+				static function ( $incident ) use ( $key ) {
+					return $incident['key'] !== $key || ! empty( $incident['closed_at'] );
+				}
+			)
+		);
 	}
 
 	/**
@@ -166,7 +207,7 @@ class WWFW_Incidents {
 	}
 
 	/**
-	 * Persist, dropping old closed incidents and capping the list.
+	 * Persist, dropping old closed incidents and capping the list. Open incidents are never dropped.
 	 *
 	 * @param array[] $list Incidents.
 	 */
@@ -180,6 +221,11 @@ class WWFW_Incidents {
 				}
 			)
 		);
-		update_option( self::OPTION, array_slice( $list, 0, self::MAX_ENTRIES ), false );
+		for ( $i = count( $list ) - 1; $i >= 0 && count( $list ) > self::MAX_ENTRIES; $i-- ) {
+			if ( ! empty( $list[ $i ]['closed_at'] ) ) {
+				array_splice( $list, $i, 1 );
+			}
+		}
+		update_option( self::OPTION, $list, false );
 	}
 }

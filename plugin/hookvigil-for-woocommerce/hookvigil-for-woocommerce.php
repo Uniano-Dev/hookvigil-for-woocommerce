@@ -1,8 +1,9 @@
 <?php
 /**
- * Plugin Name:          Hookvigil for WooCommerce
- * Description:          Alerts you by email, Telegram or Slack when WooCommerce disables a webhook or webhook deliveries get stuck, and shows which orders were missed.
- * Version:              0.3.1
+ * Plugin Name:          Hookvigil – Webhook Monitor & Alerts for WooCommerce
+ * Plugin URI:           https://uniano.dev/en/products/hookvigil/
+ * Description:          Alerts you by email, Telegram or Slack when WooCommerce disables a webhook or webhook deliveries get stuck, shows which orders were missed and lets you send them again.
+ * Version:              0.5.0
  * Requires at least:    6.5
  * Requires PHP:         7.4
  * Requires Plugins:     woocommerce
@@ -12,14 +13,14 @@
  * License URI:          https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:          hookvigil-for-woocommerce
  * WC requires at least: 9.0
- * WC tested up to:      11.3
+ * WC tested up to:      11.4
  *
  * @package Hookvigil
  */
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'WWFW_VERSION', '0.3.1' );
+define( 'WWFW_VERSION', '0.5.0' );
 define( 'WWFW_FILE', __FILE__ );
 define( 'WWFW_DIR', plugin_dir_path( __FILE__ ) );
 
@@ -29,6 +30,7 @@ require_once WWFW_DIR . 'includes/class-wwfw-incidents.php';
 require_once WWFW_DIR . 'includes/class-wwfw-alert.php';
 require_once WWFW_DIR . 'includes/class-wwfw-notifier.php';
 require_once WWFW_DIR . 'includes/class-wwfw-missed-orders.php';
+require_once WWFW_DIR . 'includes/class-wwfw-resend.php';
 require_once WWFW_DIR . 'includes/class-wwfw-monitor.php';
 require_once WWFW_DIR . 'includes/class-wwfw-plugin.php';
 require_once WWFW_DIR . 'includes/admin/class-wwfw-admin.php';

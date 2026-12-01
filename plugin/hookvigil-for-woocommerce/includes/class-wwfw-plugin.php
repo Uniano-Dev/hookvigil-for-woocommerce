@@ -24,7 +24,9 @@ class WWFW_Plugin {
 			return;
 		}
 
-		if ( WWFW_Delivery_Log::DB_VERSION !== self::state( 'db_version' ) ) {
+		// A new table is created at once; an existing one is upgraded in the admin or by cron, never in a shopper's request.
+		$db_version = self::state( 'db_version' );
+		if ( WWFW_Delivery_Log::DB_VERSION !== $db_version && ( ! $db_version || wp_doing_cron() || ( is_admin() && ! wp_doing_ajax() ) ) ) {
 			WWFW_Delivery_Log::install();
 		}
 

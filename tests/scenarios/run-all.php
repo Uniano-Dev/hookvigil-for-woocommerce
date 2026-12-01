@@ -5,9 +5,9 @@
 
 require __DIR__ . '/helpers.php';
 
-echo 'ENV: PHP ' . PHP_VERSION . ', WordPress ' . get_bloginfo( 'version' ) . ', WooCommerce ' . WC_VERSION . ', plugin ' . WWFW_VERSION . "\n";
+echo 'ENV: PHP ' . PHP_VERSION . ', WordPress ' . get_bloginfo( 'version' ) . ', WooCommerce ' . WC_VERSION . ', order storage ' . ( Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ? 'HPOS' : 'posts' ) . ', plugin ' . WWFW_VERSION . "\n";
 
-foreach ( array( '01-disable-alert.php', '02-health-reenable.php', '03-missed-orders.php', '04-queue-health.php', '06-settings-validation.php', '07-alert-format.php', '08-notice-scope.php', '05-uninstall.php' ) as $file ) {
+foreach ( array( '01-disable-alert.php', '02-health-reenable.php', '03-missed-orders.php', '04-queue-health.php', '06-settings-validation.php', '07-alert-format.php', '08-notice-scope.php', '09-failed-deliveries.php', '10-early-alert.php', '11-resend.php', '05-uninstall.php' ) as $file ) {
 	try {
 		require __DIR__ . '/' . $file;
 	} catch ( Throwable $e ) {

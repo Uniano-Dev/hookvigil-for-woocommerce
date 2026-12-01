@@ -36,8 +36,8 @@ t_assert( false !== strpos( $mail['message'], '#02C076' ), 'email uses the brand
 t_assert( array( true ) === array_slice( $GLOBALS['wwfw_alt_hook'], -1 ) && ! has_action( 'phpmailer_init', array( 'WWFW_Notifier', 'set_alt_body' ) ), 'plain-text alternative hook is active only during the send' );
 
 $alert = WWFW_Alert::for_incident( WWFW_Incidents::find_open( 'webhook_disabled:' . $webhook_id ), 'reminder' );
-preg_match( '/Orders not delivered so far: \d+/', $alert['text'], $wwfw_missed );
-t_assert( false !== strpos( $alert['text'], 'Orders not delivered so far: 2' ), 'alert counts orders missed so far (' . ( $wwfw_missed ? $wwfw_missed[0] : 'no count line' ) . ')' );
+preg_match( '/Orders not delivered so far: [^\n]+/', $alert['text'], $wwfw_missed );
+t_assert( false !== strpos( $alert['text'], 'Orders not delivered so far: 3 (1 failed, 2 while disabled)' ), 'alert counts orders missed so far (' . ( $wwfw_missed ? $wwfw_missed[0] : 'no count line' ) . ')' );
 t_assert( false !== strpos( $alert['text'], 'Last error: HTTP 500 Internal Server Error' ), 'plain text carries the readable error' );
 
 $telegram = null;

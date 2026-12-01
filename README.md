@@ -2,9 +2,9 @@
   <img src="docs/banner-1544x500.png" alt="Hookvigil for WooCommerce" width="100%">
 </p>
 
-# Hookvigil for WooCommerce
+# Hookvigil – Webhook Monitor & Alerts for WooCommerce
 
-Get an email, Telegram or Slack alert when WooCommerce disables a webhook, and see which orders never reached your ERP or CRM.
+Email, Telegram or Slack alerts for failed and disabled webhooks, a list of missed orders and a button to send each again.
 
 **[Get it from the WordPress plugin directory →](https://wordpress.org/plugins/hookvigil-for-woocommerce/)**
 
@@ -12,8 +12,10 @@ WooCommerce sends orders to other systems — ERPs, CRMs, accounting, fulfilment
 
 ## Features
 
+- **Early alert** — after 3 failed deliveries in a row (you choose the number), while the webhook is still active, and a notice when deliveries work again.
 - **Alert when a webhook is disabled** — email, Telegram or Slack, with the webhook, receiving host, readable last error and the orders missed so far. One alert per problem, a daily reminder while it stays broken, and a notice when it recovers.
-- **Missed orders** — every order created or updated while an order webhook was disabled, with links and a CSV download.
+- **Missed orders** — every order whose delivery failed and every order created or updated while an order webhook was disabled, with links and a CSV download.
+- **Send again** — a button next to every missed order. One order at a time, with a confirmation, a warning about duplicates and the answer of the receiver. No automatic retries, no bulk sending.
 - **Re-enable and reset** — clears the failure counter WooCommerce keeps, so one new error does not disable the webhook again.
 - **Webhook health** — status, last successful delivery, failure streak, recent volume and last error for every webhook, on desktop and phone.
 - **Stuck queue warning** — an alert when deliveries are overdue because the background queue stopped.
@@ -34,7 +36,7 @@ WordPress 6.5+, WooCommerce 9.0+, PHP 7.4+. High-Performance Order Storage (HPOS
 
 ## Privacy
 
-Only delivery metadata is stored (webhook ID, topic, resource ID, status or error code, duration and time), for 7 days by default. Request and response bodies are never stored. The only outgoing requests are the alerts you configure: email through your site's mail setup, the Telegram Bot API and your Slack incoming webhook. No tracking, no telemetry.
+Only delivery metadata is stored (webhook ID, topic, resource ID, status or error code, duration and time), for 7 days by default. The IDs of the undelivered orders of an outage are kept until 30 days after it ends. Request and response bodies are never stored. The only outgoing requests are the alerts you configure (email through your site's mail setup, the Telegram Bot API and your Slack incoming webhook) and the orders you choose to send again. No tracking, no telemetry.
 
 ## Install
 

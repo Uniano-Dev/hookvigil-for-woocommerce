@@ -28,6 +28,7 @@ class WWFW_Settings {
 			'telegram_chat_id'  => '',
 			'slack_enabled'     => false,
 			'slack_webhook_url' => '',
+			'streak_alert'      => 3,
 			'backlog_minutes'   => 15,
 			'reminder_hours'    => 24,
 			'retention_days'    => 7,
@@ -164,6 +165,7 @@ class WWFW_Settings {
 			self::note( 'no_channels', 'warning', __( 'All alert channels are off. Webhook problems will only be visible here in WordPress admin.', 'hookvigil-for-woocommerce' ) );
 		}
 
+		$out['streak_alert']    = self::clamp( ( isset( $input['streak_alert'] ) && '' !== $input['streak_alert'] ) ? $input['streak_alert'] : 3, 0, 100 );
 		$out['backlog_minutes'] = self::clamp( isset( $input['backlog_minutes'] ) ? $input['backlog_minutes'] : 15, 5, 240 );
 		$out['reminder_hours']  = self::clamp( isset( $input['reminder_hours'] ) ? $input['reminder_hours'] : 24, 1, 168 );
 		$out['retention_days']  = self::clamp( isset( $input['retention_days'] ) ? $input['retention_days'] : 7, 1, 30 );
@@ -241,6 +243,6 @@ class WWFW_Settings {
 	 * @return int
 	 */
 	private static function clamp( $value, $min, $max ) {
-		return max( $min, min( $max, absint( $value ) ) );
+		return max( $min, min( $max, (int) $value ) );
 	}
 }

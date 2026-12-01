@@ -85,6 +85,12 @@ add_filter(
 	static function ( $pre, $args, $url ) {
 		$host = (string) wp_parse_url( $url, PHP_URL_HOST );
 		$code = null;
+		if ( 'switch-receiver.example.com' === $host ) {
+			$code = $GLOBALS['wwfw_receiver'];
+			if ( is_string( $code ) ) {
+				return new WP_Error( $code, 'test' );
+			}
+		}
 		if ( 'failing-receiver.example.com' === $host ) {
 			$code = 500;
 		} elseif ( 'ok-receiver.example.com' === $host ) {
@@ -166,6 +172,53 @@ function t_make_order() {
 	$order->set_total( 10 );
 	$order->save();
 	return $order->get_id();
+}
+
+/**
+ * Several orders.
+ */
+function t_make_orders( $count ) {
+	$ids = array();
+	for ( $i = 0; $i < $count; $i++ ) {
+		$ids[] = t_make_order();
+	}
+	return $ids;
+}
+
+/**
+ * What switch-receiver.example.com answers: an HTTP code, or a WP_Error code as a string.
+ */
+function t_receiver( $answer ) {
+	$GLOBALS['wwfw_receiver'] = $answer;
+}
+t_receiver( 200 );
+
+/**
+ * HTML of a plugin page.
+ */
+function t_page( array $args ) {
+	t_login_admin();
+	$_GET = array_merge( array( 'page' => 'wwfw' ), $args );
+	ob_start();
+	WWFW_Admin::render();
+	$_GET = array();
+	return ob_get_clean();
+}
+
+/**
+ * Rows of a CSV download.
+ */
+function t_csv( $method, $arg ) {
+	ob_start();
+	@call_user_func( array( 'WWFW_Missed_Orders', $method ), $arg ); // phpcs:ignore -- headers cannot be sent in CLI.
+	$rows = array();
+	foreach ( explode( "\n", trim( ob_get_clean() ) ) as $line ) {
+		$row = str_getcsv( $line, ',', '"', '' );
+		if ( 12 === count( $row ) ) {
+			$rows[] = $row;
+		}
+	}
+	return $rows;
 }
 
 /**

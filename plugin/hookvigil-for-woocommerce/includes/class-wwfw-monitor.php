@@ -25,12 +25,44 @@ class WWFW_Monitor {
 		try {
 			$webhook = wc_get_webhook( $webhook_id );
 			self::open_webhook_incident( $webhook, $webhook_id, false );
-			if ( function_exists( 'as_enqueue_async_action' ) ) {
-				as_enqueue_async_action( 'wwfw_dispatch_alerts', array(), 'wwfw' );
-			}
+			self::enqueue_dispatch();
 		} catch ( Throwable $e ) {
 			WWFW_Plugin::log_error( 'on_disabled', $e );
 		}
+	}
+
+	/**
+	 * Called after every delivery. Constant work: one option read; writes only when a streak of failures starts or ends.
+	 *
+	 * @param WC_Webhook $webhook Webhook after the delivery.
+	 * @param bool       $success Whether the delivery succeeded.
+	 */
+	public static function on_delivery( $webhook, $success ) {
+		try {
+			$id = (int) $webhook->get_id();
+			if ( $success ) {
+				if ( WWFW_Incidents::find_open( 'webhook_failing:' . $id ) && WWFW_Incidents::close( 'webhook_failing:' . $id ) ) {
+					self::enqueue_dispatch();
+				}
+				return;
+			}
+			$threshold = (int) WWFW_Settings::get( 'streak_alert' );
+			if ( $threshold > 0 && 'active' === $webhook->get_status() && (int) $webhook->get_failure_count() >= $threshold && self::open_streak( $webhook ) ) {
+				self::enqueue_dispatch();
+			}
+		} catch ( Throwable $e ) {
+			WWFW_Plugin::log_error( 'on_delivery', $e );
+		}
+	}
+
+	/**
+	 * On which failure in a row WooCommerce disables a webhook (7 by default).
+	 *
+	 * @return int
+	 */
+	public static function disable_limit() {
+		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound, WooCommerce.Commenting.CommentHooks.MissingHookComment -- WooCommerce core filter.
+		return max( 1, (int) apply_filters( 'woocommerce_max_webhook_delivery_failures', 5 ) + 2 );
 	}
 
 	/**
@@ -52,6 +84,7 @@ class WWFW_Monitor {
 	 */
 	public static function check_webhooks() {
 		$disabled = array();
+		$active   = array();
 		$existing = array();
 
 		$data_store = WC_Data_Store::load( 'webhook' );
@@ -63,6 +96,8 @@ class WWFW_Monitor {
 			$existing[ (int) $id ] = $webhook->get_status();
 			if ( 'disabled' === $webhook->get_status() ) {
 				$disabled[ (int) $id ] = $webhook;
+			} elseif ( 'active' === $webhook->get_status() ) {
+				$active[ (int) $id ] = $webhook;
 			}
 		}
 
@@ -77,10 +112,47 @@ class WWFW_Monitor {
 			$id = (int) $incident['webhook_id'];
 			if ( ! isset( $existing[ $id ] ) ) {
 				// Webhook deleted: close without a recovery notice.
-				WWFW_Incidents::close( $incident['key'] );
-				WWFW_Incidents::update( $incident['key'], $incident['opened_at'], array( 'alert_pending' => '' ) );
+				WWFW_Incidents::close( $incident['key'], false );
 			} elseif ( 'disabled' !== $existing[ $id ] ) {
 				WWFW_Incidents::close( $incident['key'] );
+			}
+		}
+
+		self::check_streaks( $active );
+	}
+
+	/**
+	 * Close streaks that ended unnoticed and open those the delivery callback did not record.
+	 *
+	 * @param WC_Webhook[] $active Active webhooks by ID.
+	 */
+	private static function check_streaks( array $active ) {
+		$threshold = (int) WWFW_Settings::get( 'streak_alert' );
+
+		foreach ( WWFW_Incidents::open_incidents() as $incident ) {
+			if ( 'webhook_failing' !== $incident['type'] ) {
+				continue;
+			}
+			$id = (int) $incident['webhook_id'];
+			if ( ! isset( $active[ $id ] ) || $threshold < 1 ) {
+				// Paused, deleted or early alerts turned off: nothing recovered, so nothing is announced.
+				WWFW_Incidents::close( $incident['key'], false );
+			} elseif ( 0 === (int) $active[ $id ]->get_failure_count() ) {
+				// Counter reset. "Works again" only with a recorded success.
+				WWFW_Incidents::close( $incident['key'], WWFW_Delivery_Log::succeeded_after( $id, (int) $incident['first_row'], (int) $incident['opened_at'] ) );
+			}
+		}
+
+		if ( $threshold < 1 ) {
+			return;
+		}
+		foreach ( $active as $id => $webhook ) {
+			// The counter survives re-enabling, so only failures in the log after the last outage count here.
+			if ( (int) $webhook->get_failure_count() >= $threshold ) {
+				$streak = WWFW_Delivery_Log::streak( $id, WWFW_Incidents::previous_end( array( 'webhook_id' => $id ) ) );
+				if ( $streak['length'] >= $threshold ) {
+					self::open_streak( $webhook );
+				}
 			}
 		}
 	}
@@ -182,15 +254,20 @@ class WWFW_Monitor {
 				continue;
 			}
 
-			// Mark first so a slow or failing channel never causes repeated sends.
-			WWFW_Incidents::update(
-				$incident['key'],
-				$incident['opened_at'],
-				array(
-					'alert_pending' => '',
-					'last_alert_at' => $now,
-				)
+			$fields = array(
+				'alert_pending' => '',
+				'last_alert_at' => $now,
 			);
+			if ( 'webhook_failing' === $incident['type'] && 'open' === $event ) {
+				if ( self::streak_alerted_after( (int) $incident['webhook_id'], $now - HOUR_IN_SECONDS ) ) {
+					// A flapping receiver: the alert waits until the hour is over or the streak ends.
+					continue;
+				}
+				$fields['alerted_at'] = $now;
+			}
+
+			// Mark first so a slow or failing channel never causes repeated sends.
+			WWFW_Incidents::update( $incident['key'], $incident['opened_at'], $fields );
 
 			$alert   = WWFW_Alert::for_incident( $incident, $event );
 			$results = WWFW_Notifier::send( $alert['subject'], $alert['text'], $alert );
@@ -233,6 +310,7 @@ class WWFW_Monitor {
 		$webhook->set_status( 'active' );
 		$webhook->save();
 		WWFW_Incidents::close( 'webhook_disabled:' . (int) $webhook_id );
+		WWFW_Incidents::close( 'webhook_failing:' . (int) $webhook_id, false );
 		return true;
 	}
 
@@ -244,10 +322,25 @@ class WWFW_Monitor {
 	 * @param bool             $from_scan  True when found by the periodic scan.
 	 */
 	private static function open_webhook_incident( $webhook, $webhook_id, $from_scan ) {
+		if ( WWFW_Incidents::find_open( 'webhook_disabled:' . (int) $webhook_id ) ) {
+			return;
+		}
 		$opened_at = time();
 		if ( $from_scan && $webhook && $webhook->get_date_modified() ) {
 			$opened_at = $webhook->get_date_modified()->getTimestamp();
 		}
+
+		// The failures that led here become part of this outage.
+		$failing = WWFW_Incidents::find_open( 'webhook_failing:' . (int) $webhook_id );
+		if ( $failing ) {
+			$since     = (int) $failing['failing_since'];
+			$first_row = (int) $failing['first_row'];
+		} else {
+			$streak    = WWFW_Delivery_Log::streak( $webhook_id, WWFW_Incidents::previous_end( array( 'webhook_id' => (int) $webhook_id ) ) );
+			$since     = $streak['length'] ? $streak['since'] : $opened_at;
+			$first_row = $streak['first_row'];
+		}
+
 		WWFW_Incidents::open(
 			array(
 				'key'           => 'webhook_disabled:' . (int) $webhook_id,
@@ -257,7 +350,70 @@ class WWFW_Monitor {
 				'name'          => $webhook ? $webhook->get_name() : '',
 				'opened_at'     => $opened_at,
 				'opened_approx' => $from_scan,
+				'failing_since' => $since,
+				'first_row'     => $first_row,
+				'lost'          => ( $failing && ! empty( $failing['lost'] ) ) ? $failing['lost'] : array(),
+				// Keeps the hourly limit of early alerts across the hand-over.
+				'alerted_at'    => ( $failing && ! empty( $failing['alerted_at'] ) ) ? $failing['alerted_at'] : 0,
 			)
 		);
+		if ( $failing ) {
+			WWFW_Incidents::remove( $failing['key'] );
+		}
+	}
+
+	/**
+	 * Record a streak of failed deliveries of an active webhook.
+	 *
+	 * @param WC_Webhook $webhook Webhook.
+	 * @return bool True when a new streak was recorded.
+	 */
+	private static function open_streak( $webhook ) {
+		$id = (int) $webhook->get_id();
+		// An outage that is still open was re-enabled a moment ago; the next check closes it first.
+		if ( WWFW_Incidents::find_open( 'webhook_failing:' . $id ) || WWFW_Incidents::find_open( 'webhook_disabled:' . $id ) ) {
+			return false;
+		}
+		$streak = WWFW_Delivery_Log::streak( $id, WWFW_Incidents::previous_end( array( 'webhook_id' => $id ) ) );
+		$since  = $streak['length'] ? $streak['since'] : time();
+		return WWFW_Incidents::open(
+			array(
+				'key'           => 'webhook_failing:' . $id,
+				'type'          => 'webhook_failing',
+				'webhook_id'    => $id,
+				'topic'         => $webhook->get_topic(),
+				'name'          => $webhook->get_name(),
+				'opened_at'     => $since,
+				'failing_since' => $since,
+				// The plugin may have been installed in the middle of a streak.
+				'opened_approx' => $streak['length'] < (int) $webhook->get_failure_count(),
+				'first_row'     => $streak['first_row'],
+			)
+		);
+	}
+
+	/**
+	 * Whether an early alert for this webhook was sent after a time.
+	 *
+	 * @param int $webhook_id Webhook ID.
+	 * @param int $after      Timestamp.
+	 * @return bool
+	 */
+	private static function streak_alerted_after( $webhook_id, $after ) {
+		foreach ( WWFW_Incidents::for_webhook( $webhook_id ) as $incident ) {
+			if ( ! empty( $incident['alerted_at'] ) && $incident['alerted_at'] > $after ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Send pending alerts in the background.
+	 */
+	private static function enqueue_dispatch() {
+		if ( function_exists( 'as_enqueue_async_action' ) ) {
+			as_enqueue_async_action( 'wwfw_dispatch_alerts', array(), 'wwfw' );
+		}
 	}
 }

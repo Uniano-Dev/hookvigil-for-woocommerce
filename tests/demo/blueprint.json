@@ -5,6 +5,8 @@
   "steps": [
     { "step": "installPlugin", "pluginData": { "resource": "wordpress.org/plugins", "slug": "woocommerce" }, "options": { "activate": true } },
     { "step": "activatePlugin", "pluginPath": "hookvigil-for-woocommerce/hookvigil-for-woocommerce.php" },
+    { "step": "mkdir", "path": "/wordpress/wp-content/mu-plugins" },
+    { "step": "writeFile", "path": "/wordpress/wp-content/mu-plugins/demo-store.php", "data": "<?php require '/demo/store.php';" },
     { "step": "runPHP", "code": "<?php require '/demo/seed.php';" }
   ]
 }

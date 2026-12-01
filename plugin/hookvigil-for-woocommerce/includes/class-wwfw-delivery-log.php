@@ -12,7 +12,7 @@ defined( 'ABSPATH' ) || exit;
  */
 class WWFW_Delivery_Log {
 
-	const DB_VERSION = '1';
+	const DB_VERSION = '2';
 
 	/**
 	 * Table name with prefix.
@@ -44,6 +44,7 @@ class WWFW_Delivery_Log {
 			created_at datetime NOT NULL DEFAULT '0000-00-00 00:00:00',
 			PRIMARY KEY  (id),
 			KEY webhook_time (webhook_id,created_at),
+			KEY webhook_resource (webhook_id,resource_id),
 			KEY created_at (created_at)
 		) {$charset};";
 
@@ -62,14 +63,8 @@ class WWFW_Delivery_Log {
 	 */
 	public static function capture( $http_args, $response, $duration, $arg, $webhook_id ) {
 		try {
-			if ( is_wp_error( $response ) ) {
-				$code    = $response->get_error_code();
-				$success = false;
-			} else {
-				$http    = (int) wp_remote_retrieve_response_code( $response );
-				$code    = (string) $http;
-				$success = ( $http >= 200 && $http < 303 );
-			}
+			$answer  = self::answer( $response );
+			$success = $answer['success'];
 
 			$topic   = '';
 			$webhook = wc_get_webhook( $webhook_id );
@@ -82,14 +77,39 @@ class WWFW_Delivery_Log {
 					'webhook_id'  => absint( $webhook_id ),
 					'topic'       => $topic,
 					'resource_id' => is_numeric( $arg ) ? absint( $arg ) : 0,
-					'status_code' => substr( (string) $code, 0, 60 ),
+					'status_code' => $answer['code'],
 					'success'     => $success ? 1 : 0,
 					'duration_ms' => (int) round( (float) $duration * 1000 ),
 				)
 			);
+
+			// A failed manual re-send is reported on the screen; it is not a problem of its own.
+			if ( $webhook && ( $success || ! WWFW_Resend::running() ) ) {
+				WWFW_Monitor::on_delivery( $webhook, $success );
+			}
 		} catch ( Throwable $e ) {
 			WWFW_Plugin::log_error( 'capture', $e );
 		}
+	}
+
+	/**
+	 * What the receiver answered: the same rule WooCommerce uses.
+	 *
+	 * @param array|WP_Error $response Response or error.
+	 * @return array{code:string,success:bool}
+	 */
+	public static function answer( $response ) {
+		if ( is_wp_error( $response ) ) {
+			return array(
+				'code'    => substr( (string) $response->get_error_code(), 0, 60 ),
+				'success' => false,
+			);
+		}
+		$http = (int) wp_remote_retrieve_response_code( $response );
+		return array(
+			'code'    => (string) $http,
+			'success' => ( $http >= 200 && $http < 303 ),
+		);
 	}
 
 	/**
@@ -146,10 +166,142 @@ class WWFW_Delivery_Log {
 	}
 
 	/**
-	 * Delete rows older than the retention setting, in batches.
+	 * Current streak of failed deliveries: the failures after the last success.
+	 *
+	 * @param int   $webhook_id Webhook ID.
+	 * @param int[] $after      End of the previous outage: [ last row ID, timestamp ]. Earlier failures belong to it.
+	 * @param int   $until      Look at the log as it was at this time (0 = now).
+	 * @return array{length:int,since:int,first_row:int}
+	 */
+	public static function streak( $webhook_id, array $after = array( 0, 0 ), $until = 0 ) {
+		global $wpdb;
+		$table = self::table();
+		$until = gmdate( 'Y-m-d H:i:s', $until ? $until : time() + DAY_IN_SECONDS );
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, live data.
+		$success = $wpdb->get_row(
+			$wpdb->prepare( "SELECT id, created_at FROM %i WHERE webhook_id = %d AND success = 1 AND created_at <= %s ORDER BY created_at DESC, id DESC LIMIT 1", $table, $webhook_id, $until )
+		);
+		$from_id = max( $success ? (int) $success->id : 0, (int) $after[0] );
+		$from    = $success ? (string) $success->created_at : '1970-01-01 00:00:00';
+		if ( ! $after[0] && $after[1] ) {
+			$from = max( $from, gmdate( 'Y-m-d H:i:s', $after[1] + 1 ) );
+		}
+		$streak = $wpdb->get_row(
+			$wpdb->prepare( "SELECT COUNT(*) AS failures, MIN(id) AS first_row, MIN(created_at) AS since FROM %i WHERE webhook_id = %d AND success = 0 AND id > %d AND created_at >= %s AND created_at <= %s", $table, $webhook_id, $from_id, $from, $until )
+		);
+		// phpcs:enable
+
+		return array(
+			'length'    => $streak ? (int) $streak->failures : 0,
+			'since'     => ( $streak && $streak->since ) ? (int) strtotime( $streak->since . ' UTC' ) : 0,
+			'first_row' => $streak ? (int) $streak->first_row : 0,
+		);
+	}
+
+	/**
+	 * Resources whose last delivery to a webhook failed, with the last response code and the time of that attempt.
+	 *
+	 * @param int $webhook_id Webhook ID.
+	 * @param int $since      Failures from this time on.
+	 * @param int $first_row  Failures from this row ID on (0 = any).
+	 * @param int $last_row   Failures up to this row ID (0 = any).
+	 * @param int $until      Failures up to this time (0 = now).
+	 * @param int $limit      Maximum number of resources.
+	 * @return array<int,array{0:string,1:int}>
+	 */
+	public static function failed_resources( $webhook_id, $since, $first_row, $last_row, $until, $limit ) {
+		global $wpdb;
+		$table = self::table();
+
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, live data.
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT d.resource_id, d.status_code, d.created_at FROM %i d
+				INNER JOIN ( SELECT MAX(id) AS last_id FROM %i WHERE webhook_id = %d AND success = 0 AND resource_id > 0 AND created_at >= %s AND created_at <= %s AND id >= %d AND id <= %d GROUP BY resource_id ) f ON f.last_id = d.id
+				WHERE NOT EXISTS ( SELECT 1 FROM %i s WHERE s.webhook_id = d.webhook_id AND s.resource_id = d.resource_id AND s.success = 1 AND s.id > d.id )
+				ORDER BY d.id LIMIT %d",
+				$table,
+				$table,
+				$webhook_id,
+				gmdate( 'Y-m-d H:i:s', $since ),
+				gmdate( 'Y-m-d H:i:s', $until ? $until : time() + DAY_IN_SECONDS ),
+				$first_row,
+				$last_row ? $last_row : PHP_INT_MAX,
+				$table,
+				$limit
+			)
+		);
+		// phpcs:enable
+
+		$failed = array();
+		foreach ( (array) $rows as $row ) {
+			$failed[ (int) $row->resource_id ] = array( (string) $row->status_code, (int) strtotime( $row->created_at . ' UTC' ) );
+		}
+		return $failed;
+	}
+
+	/**
+	 * Which of these resources have a successful delivery in the log.
+	 *
+	 * @param int   $webhook_id Webhook ID.
+	 * @param int[] $ids        Resource IDs.
+	 * @return int[]
+	 */
+	public static function delivered_resources( $webhook_id, array $ids ) {
+		global $wpdb;
+		$delivered = array();
+		foreach ( array_chunk( array_map( 'absint', $ids ), 200 ) as $chunk ) {
+			$in = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders, PluginCheck.Security.DirectDB.UnescapedDBParameter -- custom table; $in is a list of %d placeholders.
+			$rows = $wpdb->get_col(
+				$wpdb->prepare( "SELECT DISTINCT resource_id FROM %i WHERE webhook_id = %d AND success = 1 AND resource_id IN ( {$in} )", array_merge( array( self::table(), $webhook_id ), $chunk ) )
+			);
+			// phpcs:enable
+			$delivered = array_merge( $delivered, array_map( 'absint', $rows ) );
+		}
+		return $delivered;
+	}
+
+	/**
+	 * Whether a delivery of this webhook succeeded after a row.
+	 *
+	 * @param int $webhook_id Webhook ID.
+	 * @param int $row        Row ID.
+	 * @param int $since      Time of that row.
+	 * @return bool
+	 */
+	public static function succeeded_after( $webhook_id, $row, $since ) {
+		global $wpdb;
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, live data.
+		return (bool) $wpdb->get_var(
+			$wpdb->prepare( "SELECT id FROM %i WHERE webhook_id = %d AND success = 1 AND id > %d AND created_at >= %s LIMIT 1", self::table(), $webhook_id, $row, gmdate( 'Y-m-d H:i:s', $since ) )
+		);
+		// phpcs:enable
+	}
+
+	/**
+	 * ID of the newest row.
+	 *
+	 * @return int
+	 */
+	public static function last_row() {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, live data.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT MAX(id) FROM %i", self::table() ) );
+	}
+
+	/**
+	 * Delete rows older than the retention setting, in batches. Outages keep their own list of lost orders first.
 	 */
 	public static function prune() {
 		global $wpdb;
+		try {
+			WWFW_Missed_Orders::keep_before_prune();
+			WWFW_Resend::prune();
+		} catch ( Throwable $e ) {
+			WWFW_Plugin::log_error( 'keep_before_prune', $e );
+		}
 		$table  = self::table();
 		$cutoff = gmdate( 'Y-m-d H:i:s', time() - (int) WWFW_Settings::get( 'retention_days' ) * DAY_IN_SECONDS );
 

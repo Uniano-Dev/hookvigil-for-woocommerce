@@ -27,6 +27,7 @@ class WWFW_Admin {
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue' ) );
 		add_action( 'admin_post_wwfw_reenable', array( __CLASS__, 'handle_reenable' ) );
 		add_action( 'admin_post_wwfw_test_alert', array( __CLASS__, 'handle_test_alert' ) );
+		add_action( 'admin_post_wwfw_resend', array( __CLASS__, 'handle_resend' ) );
 		add_action( 'admin_post_wwfw_missed_csv', array( __CLASS__, 'handle_missed_csv' ) );
 		add_action( 'admin_post_wwfw_snooze_notice', array( __CLASS__, 'handle_snooze_notice' ) );
 		add_filter( 'option_page_capability_' . self::GROUP, array( __CLASS__, 'capability' ) );
@@ -231,6 +232,9 @@ class WWFW_Admin {
 		$tab        = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : 'health';
 		$webhook_id = isset( $_GET['webhook'] ) ? absint( $_GET['webhook'] ) : 0;
 		$notice     = isset( $_GET['wwfw_notice'] ) ? sanitize_key( wp_unslash( $_GET['wwfw_notice'] ) ) : '';
+		$resend     = isset( $_GET['resend'] ) ? absint( $_GET['resend'] ) : 0;
+		$incident   = isset( $_GET['incident'] ) ? sanitize_text_field( wp_unslash( $_GET['incident'] ) ) : '';
+		$opened     = isset( $_GET['opened'] ) ? absint( $_GET['opened'] ) : 0;
 		// phpcs:enable
 
 		echo '<div class="wrap wwfw-wrap"><div class="wwfw-header">';
@@ -238,6 +242,7 @@ class WWFW_Admin {
 		echo '<h1>' . esc_html__( 'Hookvigil', 'hookvigil-for-woocommerce' ) . '</h1></div>';
 		echo '<hr class="wp-header-end">';
 		self::render_action_notice( $notice );
+		self::render_resend_notice();
 
 		echo '<nav class="nav-tab-wrapper wwfw-tabs">';
 		foreach ( array(
@@ -255,6 +260,8 @@ class WWFW_Admin {
 
 		if ( 'settings' === $tab ) {
 			self::render_settings();
+		} elseif ( $webhook_id && $resend ) {
+			self::render_resend( $webhook_id, $resend, $incident, $opened );
 		} elseif ( $webhook_id ) {
 			self::render_webhook( $webhook_id );
 		} else {
@@ -276,11 +283,15 @@ class WWFW_Admin {
 			}
 		}
 		$disabled = 0;
-		foreach ( $webhooks as $webhook ) {
+		$failing  = array();
+		foreach ( $webhooks as $id => $webhook ) {
 			if ( 'disabled' === $webhook->get_status() ) {
 				++$disabled;
+			} elseif ( self::is_failing( $webhook ) ) {
+				$failing[ $id ] = true;
 			}
 		}
+		$attention = $disabled + count( $failing );
 		$queue = WWFW_Monitor::queue_status();
 		$last  = (int) WWFW_Plugin::state( 'last_check_at' );
 
@@ -288,12 +299,12 @@ class WWFW_Admin {
 		if ( empty( $webhooks ) ) {
 			$tone     = 'info';
 			$headline = __( 'No webhooks to watch yet', 'hookvigil-for-woocommerce' );
-		} elseif ( $disabled ) {
-			$tone     = 'danger';
+		} elseif ( $attention ) {
+			$tone     = $disabled ? 'danger' : 'warn';
 			$headline = sprintf(
-				/* translators: 1: number of disabled webhooks, 2: total number of webhooks */
-				_n( '%1$d of %2$d webhooks needs attention', '%1$d of %2$d webhooks need attention', $disabled, 'hookvigil-for-woocommerce' ),
-				$disabled,
+				/* translators: 1: number of disabled or failing webhooks, 2: total number of webhooks */
+				_n( '%1$d of %2$d webhooks needs attention', '%1$d of %2$d webhooks need attention', $attention, 'hookvigil-for-woocommerce' ),
+				$attention,
 				count( $webhooks )
 			);
 		} else {
@@ -360,7 +371,7 @@ class WWFW_Admin {
 
 		foreach ( $webhooks as $id => $webhook ) {
 			$stats  = WWFW_Delivery_Log::stats( $id );
-			$status = $webhook->get_status();
+			$status = isset( $failing[ $id ] ) ? 'failing' : $webhook->get_status();
 			$cells  = array(
 				'status'  => self::status_badge( $status ),
 				'host'    => esc_html( (string) wp_parse_url( $webhook->get_delivery_url(), PHP_URL_HOST ) ),
@@ -401,7 +412,7 @@ class WWFW_Admin {
 			return;
 		}
 
-		echo '<div class="wwfw-title"><h2>' . esc_html( $webhook->get_name() ) . '</h2>' . self::status_badge( $webhook->get_status() ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in status_badge().
+		echo '<div class="wwfw-title"><h2>' . esc_html( $webhook->get_name() ) . '</h2>' . self::status_badge( self::is_failing( $webhook ) ? 'failing' : $webhook->get_status() ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in status_badge().
 		echo '<p class="wwfw-route"><code>' . esc_html( $webhook->get_topic() ) . '</code> → ' . esc_html( (string) wp_parse_url( $webhook->get_delivery_url(), PHP_URL_HOST ) ) . '</p>';
 		if ( 'disabled' === $webhook->get_status() ) {
 			echo '<p>' . self::reenable_button( $webhook_id ) . '</p>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in reenable_button().
@@ -409,66 +420,409 @@ class WWFW_Admin {
 
 		echo '<h3>' . esc_html__( 'Outages and missed orders', 'hookvigil-for-woocommerce' ) . '</h3>';
 		$incidents = WWFW_Incidents::for_webhook( $webhook_id );
+		$listed    = array();
+		foreach ( array_slice( $incidents, 0, WWFW_Missed_Orders::SHOWN ) as $incident ) {
+			$listed = array_merge( $listed, self::render_outage( $incident, $webhook ) );
+		}
+		if ( count( $incidents ) > WWFW_Missed_Orders::SHOWN ) {
+			/* translators: %d: number of outages */
+			echo '<p class="description">' . esc_html( sprintf( __( 'Only the latest %d outages are shown.', 'hookvigil-for-woocommerce' ), WWFW_Missed_Orders::SHOWN ) ) . '</p>';
+		}
 		if ( empty( $incidents ) ) {
 			echo '<div class="wwfw-empty wwfw-tone-ok"><p><strong>' . esc_html__( 'No outages in the last 30 days.', 'hookvigil-for-woocommerce' ) . '</strong></p>';
-			echo '<p>' . esc_html__( 'If WooCommerce disables this webhook, the outage and the orders it missed appear here.', 'hookvigil-for-woocommerce' ) . '</p></div>';
+			echo '<p>' . esc_html__( 'If deliveries keep failing or WooCommerce disables this webhook, the outage and the orders it missed appear here.', 'hookvigil-for-woocommerce' ) . '</p></div>';
+		}
+
+		if ( ! WWFW_Missed_Orders::supports( $webhook->get_topic() ) ) {
+			return;
+		}
+		$other  = WWFW_Missed_Orders::other_failed( $webhook_id, $listed );
+		$resent = WWFW_Missed_Orders::other_resent( $webhook_id, array_merge( $listed, array_keys( $other ) ) );
+		if ( $other || $resent ) {
+			$key = WWFW_Missed_Orders::OTHER_PREFIX . $webhook_id;
+			echo '<h3>' . esc_html__( 'Other failed deliveries', 'hookvigil-for-woocommerce' ) . '</h3><div class="wwfw-outage">';
+			if ( $other ) {
+				echo '<p>' . esc_html(
+					sprintf(
+						/* translators: %s: number of orders */
+						_n( 'The last delivery of %s order failed outside the outages above:', 'The last delivery of %s orders failed outside the outages above:', count( $other ), 'hookvigil-for-woocommerce' ),
+						self::count_label( count( $other ) )
+					)
+				) . '</p>';
+				self::render_order_rows( array_keys( $other ), '', $other, $webhook, $webhook->get_topic(), $key, 0 );
+			} else {
+				echo '<p>' . esc_html__( 'No failed deliveries are left outside the outages above.', 'hookvigil-for-woocommerce' ) . '</p>';
+			}
+			self::render_resent( $resent );
+			if ( $other ) {
+				self::render_csv_button( $key, 0 );
+			}
+			$days = (int) WWFW_Settings::get( 'retention_days' );
+			/* translators: %d: number of days */
+			echo '<p class="description">' . esc_html( sprintf( _n( 'This list covers the delivery history, kept for %d day.', 'This list covers the delivery history, kept for %d days.', $days, 'hookvigil-for-woocommerce' ), $days ) ) . '</p></div>';
+		}
+	}
+
+	/**
+	 * One outage with the orders it missed.
+	 *
+	 * @param array      $incident Incident.
+	 * @param WC_Webhook $webhook  Webhook.
+	 * @return int[] Order IDs listed as not delivered.
+	 */
+	private static function render_outage( array $incident, $webhook ) {
+		$is_failing = ( 'webhook_failing' === $incident['type'] );
+		$from       = WWFW_Alert::format_time( (int) $incident['opened_at'], ! $incident['closed_at'] ) . ( $incident['opened_approx'] ? ' ' . __( '(approx.)', 'hookvigil-for-woocommerce' ) : '' );
+		$to         = WWFW_Alert::format_time( (int) $incident['closed_at'] );
+		$tone       = $incident['closed_at'] ? 'ok' : ( $is_failing ? 'warn' : 'danger' );
+		if ( $is_failing && $incident['closed_at'] ) {
+			/* translators: 1: start time, 2: end time */
+			$period = sprintf( __( 'Deliveries failed from %1$s to %2$s', 'hookvigil-for-woocommerce' ), $from, $to );
+		} elseif ( $is_failing ) {
+			/* translators: %s: start time */
+			$period = sprintf( __( 'Deliveries failing since %s, the webhook is still active', 'hookvigil-for-woocommerce' ), $from );
+		} elseif ( $incident['closed_at'] ) {
+			/* translators: 1: start time, 2: end time */
+			$period = sprintf( __( 'Disabled from %1$s to %2$s', 'hookvigil-for-woocommerce' ), $from, $to );
+		} else {
+			/* translators: %s: start time */
+			$period = sprintf( __( 'Disabled since %s, still disabled', 'hookvigil-for-woocommerce' ), $from );
+		}
+		echo '<div class="wwfw-outage wwfw-tone-' . esc_attr( $tone ) . '">';
+		echo '<p class="wwfw-outage-period"><strong>' . esc_html( $period ) . '</strong></p>';
+
+		if ( ! WWFW_Missed_Orders::supports( $incident['topic'] ) ) {
+			$text = $is_failing
+				? __( 'Missed items cannot be listed for this topic. Every delivery in the period above failed.', 'hookvigil-for-woocommerce' )
+				: __( 'Missed items cannot be listed for this topic. Every event in the window above was skipped.', 'hookvigil-for-woocommerce' );
+			echo '<p>' . esc_html( $text ) . '</p></div>';
+			return array();
+		}
+
+		$orders  = WWFW_Missed_Orders::collect( $incident );
+		$failed  = array_keys( $orders['failed'] );
+		$skipped = $orders['skipped'];
+		$all     = array_merge( $failed, $skipped );
+		if ( empty( $all ) ) {
+			$text = $orders['resent']
+				? __( 'No undelivered orders are left.', 'hookvigil-for-woocommerce' )
+				: __( 'No orders were affected.', 'hookvigil-for-woocommerce' );
+			echo '<p>' . esc_html( $text ) . '</p>';
+			self::render_resent( $orders['resent'] );
+			echo '</div>';
+			return array();
+		}
+
+		echo '<p>' . esc_html(
+			sprintf(
+				/* translators: %s: number of orders */
+				_n( '%s order was not delivered to this webhook:', '%s orders were not delivered to this webhook:', count( $all ), 'hookvigil-for-woocommerce' ),
+				self::count_label( count( $all ) )
+			)
+		) . '</p>';
+		if ( $failed ) {
+			/* translators: %s: number of orders */
+			$label = $is_failing ? '' : sprintf( __( 'Delivery failed (%s):', 'hookvigil-for-woocommerce' ), number_format_i18n( count( $failed ) ) );
+			self::render_order_rows( $failed, $label, $orders['failed'], $webhook, $incident['topic'], $incident['key'], (int) $incident['opened_at'] );
+		}
+		if ( $skipped ) {
+			/* translators: %s: number of orders */
+			$label = $failed ? sprintf( __( 'While the webhook was disabled (%s):', 'hookvigil-for-woocommerce' ), number_format_i18n( count( $skipped ) ) ) : '';
+			self::render_order_rows( $skipped, $label, array(), $webhook, $incident['topic'], $incident['key'], (int) $incident['opened_at'] );
+		}
+		self::render_resent( $orders['resent'] );
+		self::render_csv_button( $incident['key'], (int) $incident['opened_at'] );
+		echo '</div>';
+		return $all;
+	}
+
+	/**
+	 * The first 50 orders, one per row: the first ten visible, the others folded.
+	 *
+	 * @param int[]      $order_ids Order IDs.
+	 * @param string     $label     Label above the rows.
+	 * @param array      $failed    Order ID => [ last response code, time of the last attempt ].
+	 * @param WC_Webhook $webhook   Webhook.
+	 * @param string     $topic     Topic of the outage.
+	 * @param string     $key       Incident key.
+	 * @param int        $opened    Opening time of the incident.
+	 */
+	private static function render_order_rows( array $order_ids, $label, array $failed, $webhook, $topic, $key, $opened ) {
+		$can_send = '' === WWFW_Resend::webhook_refusal( $webhook );
+		$rows     = array();
+		foreach ( array_slice( $order_ids, 0, 50 ) as $order_id ) {
+			$order = wc_get_order( $order_id );
+			if ( ! $order ) {
+				continue;
+			}
+			$number = '#' . $order->get_order_number();
+			$row    = '<li><a class="wwfw-order" href="' . esc_url( $order->get_edit_order_url() ) . '">' . esc_html( $number ) . '</a>';
+			$row   .= '<span class="wwfw-order-why">' . esc_html( self::why_listed( $order, $failed, $topic ) ) . '</span>';
+			if ( $can_send ) {
+				$url = self::url(
+					array(
+						'webhook'  => $webhook->get_id(),
+						'resend'   => $order_id,
+						'incident' => $key,
+						'opened'   => $opened,
+					)
+				);
+				/* translators: %s: order number */
+				$row .= '<a class="button button-small" href="' . esc_url( $url ) . '" aria-label="' . esc_attr( sprintf( __( 'Send again: order %s', 'hookvigil-for-woocommerce' ), $number ) ) . '">' . esc_html__( 'Send again', 'hookvigil-for-woocommerce' ) . '</a>';
+			}
+			$rows[] = $row . '</li>';
+		}
+
+		if ( '' !== $label ) {
+			echo '<p class="wwfw-orders-label">' . esc_html( $label ) . '</p>';
+		}
+		echo '<ul class="wwfw-orders">' . implode( '', array_slice( $rows, 0, 10 ) ) . '</ul>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- each row escaped above.
+		$folded = array_slice( $rows, 10 );
+		if ( $folded ) {
+			/* translators: %s: number of orders */
+			$more = sprintf( _n( 'Show %s more order', 'Show %s more orders', count( $folded ), 'hookvigil-for-woocommerce' ), number_format_i18n( count( $folded ) ) );
+			echo '<details class="wwfw-more"><summary>' . esc_html( $more ) . '</summary><ul class="wwfw-orders">' . implode( '', $folded ) . '</ul></details>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- each row escaped above.
+		}
+		if ( count( $order_ids ) > 50 ) {
+			echo '<p class="description">' . esc_html__( 'The first 50 orders are shown. The CSV has all of them.', 'hookvigil-for-woocommerce' ) . '</p>';
+		}
+	}
+
+	/**
+	 * Why an order is listed.
+	 *
+	 * @param WC_Order $order  Order.
+	 * @param array    $failed Order ID => [ last response code, time of the last attempt ].
+	 * @param string   $topic  Topic of the outage.
+	 * @return string
+	 */
+	private static function why_listed( $order, array $failed, $topic ) {
+		if ( isset( $failed[ $order->get_id() ] ) ) {
+			list( $code, $time ) = $failed[ $order->get_id() ];
+			return WWFW_Alert::describe_error( $code ) . "\u{00A0}· " . WWFW_Alert::format_time( $time, false );
+		}
+		$date = ( 'order.created' === $topic ) ? $order->get_date_created() : $order->get_date_modified();
+		if ( ! $date ) {
+			return '';
+		}
+		$time = WWFW_Alert::format_time( $date->getTimestamp(), false );
+		return ( 'order.created' === $topic )
+			/* translators: %s: date and time */
+			? sprintf( __( 'Created %s', 'hookvigil-for-woocommerce' ), $time )
+			/* translators: %s: date and time */
+			: sprintf( __( 'Changed %s', 'hookvigil-for-woocommerce' ), $time );
+	}
+
+	/**
+	 * Orders delivered again by hand.
+	 *
+	 * @param array<int,int> $resent Order ID => time of the manual delivery.
+	 */
+	private static function render_resent( array $resent ) {
+		if ( ! $resent ) {
+			return;
+		}
+		arsort( $resent );
+		$links = array();
+		foreach ( array_slice( $resent, 0, 50, true ) as $order_id => $time ) {
+			$order = wc_get_order( $order_id );
+			if ( $order ) {
+				$links[] = '<span class="wwfw-resent-order"><a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . esc_html( $order->get_order_number() ) . '</a> <span class="wwfw-muted">' . esc_html( WWFW_Alert::format_time( $time, false ) ) . '</span></span>';
+			}
+		}
+		/* translators: %s: number of orders */
+		echo '<p class="wwfw-resent"><span class="wwfw-orders-label">' . esc_html( sprintf( __( 'Delivered again (%s):', 'hookvigil-for-woocommerce' ), number_format_i18n( count( $resent ) ) ) ) . '</span> ';
+		echo implode( ' ', $links ) . ( count( $resent ) > 50 ? ' …' : '' ) . '</p>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- each link escaped above.
+	}
+
+	/**
+	 * Confirmation before an order is sent again.
+	 *
+	 * @param int    $webhook_id Webhook ID.
+	 * @param int    $order_id   Order ID.
+	 * @param string $key        Incident key.
+	 * @param int    $opened     Opening time of the incident.
+	 */
+	private static function render_resend( $webhook_id, $order_id, $key, $opened ) {
+		$webhook = wc_get_webhook( $webhook_id );
+		$order   = wc_get_order( $order_id );
+		$refusal = WWFW_Resend::refusal( $webhook, $order_id, $key, $opened );
+		$back    = self::url( array( 'webhook' => $webhook_id ) );
+		echo '<p class="wwfw-back"><a href="' . esc_url( $back ) . '">&larr; ' . esc_html( $webhook ? $webhook->get_name() : __( 'All webhooks', 'hookvigil-for-woocommerce' ) ) . '</a></p>';
+		if ( '' !== $refusal || ! $order ) {
+			echo '<div class="wwfw-empty"><p><strong>' . esc_html__( 'Nothing was sent.', 'hookvigil-for-woocommerce' ) . '</strong></p><p>' . esc_html( self::refusal_text( '' === $refusal ? 'unlisted' : $refusal, $order_id ) ) . '</p></div>';
 			return;
 		}
 
-		foreach ( $incidents as $incident ) {
-			$from = WWFW_Alert::format_time( (int) $incident['opened_at'] ) . ( $incident['opened_approx'] ? ' ' . __( '(approx.)', 'hookvigil-for-woocommerce' ) : '' );
-			if ( $incident['closed_at'] ) {
-				/* translators: 1: start time, 2: end time */
-				$period = sprintf( __( 'Disabled from %1$s to %2$s', 'hookvigil-for-woocommerce' ), $from, WWFW_Alert::format_time( (int) $incident['closed_at'] ) );
-			} else {
-				/* translators: %s: start time */
-				$period = sprintf( __( 'Disabled since %s, still disabled', 'hookvigil-for-woocommerce' ), $from );
-			}
-			echo '<div class="wwfw-outage wwfw-tone-' . ( $incident['closed_at'] ? 'ok' : 'danger' ) . '">';
-			echo '<p class="wwfw-outage-period"><strong>' . esc_html( $period ) . '</strong></p>';
+		$orders = WWFW_Resend::orders( $webhook_id, $key, $opened );
+		$number = '#' . $order->get_order_number();
+		$host   = (string) wp_parse_url( $webhook->get_delivery_url(), PHP_URL_HOST );
+		/* translators: %s: order number */
+		echo '<div class="wwfw-card"><h2>' . esc_html( sprintf( __( 'Send order %s again?', 'hookvigil-for-woocommerce' ), $number ) ) . '</h2>';
 
-			if ( ! WWFW_Missed_Orders::supports( $incident['topic'] ) ) {
-				echo '<p>' . esc_html__( 'Missed items cannot be listed for this topic. Every event in the window above was skipped.', 'hookvigil-for-woocommerce' ) . '</p></div>';
-				continue;
-			}
-
-			$order_ids = WWFW_Missed_Orders::order_ids( $incident );
-			if ( empty( $order_ids ) ) {
-				echo '<p>' . esc_html__( 'No orders were affected.', 'hookvigil-for-woocommerce' ) . '</p></div>';
-				continue;
-			}
-
-			echo '<p>' . esc_html(
+		$failure = WWFW_Resend::last_failure( $webhook_id );
+		if ( $failure ) {
+			$failed_order = wc_get_order( $failure[0] );
+			echo '<div class="notice notice-error inline"><p>' . esc_html(
 				sprintf(
-					/* translators: %d: number of orders */
-					_n( '%d order was not delivered to this webhook:', '%d orders were not delivered to this webhook:', count( $order_ids ), 'hookvigil-for-woocommerce' ),
-					count( $order_ids )
+					/* translators: 1: time difference, 2: order number, 3: error */
+					__( 'The last order sent by hand through this webhook was not delivered (%1$s ago, order %2$s: %3$s). Make sure the receiver works before you go on.', 'hookvigil-for-woocommerce' ),
+					human_time_diff( $failure[2] ),
+					'#' . ( $failed_order ? $failed_order->get_order_number() : $failure[0] ),
+					WWFW_Alert::describe_error( $failure[1] )
 				)
-			) . '</p><p>';
-			$links = array();
-			foreach ( array_slice( $order_ids, 0, 50 ) as $order_id ) {
-				$order   = wc_get_order( $order_id );
-				$links[] = $order
-					? '<a href="' . esc_url( $order->get_edit_order_url() ) . '">#' . esc_html( $order->get_order_number() ) . '</a>'
-					: '#' . esc_html( (string) $order_id );
-			}
-			echo implode( ', ', $links ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- each link escaped above.
-			if ( count( $order_ids ) > 50 ) {
-				echo ' …';
-			}
-			$csv = wp_nonce_url(
-				add_query_arg(
-					array(
-						'action'   => 'wwfw_missed_csv',
-						'incident' => $incident['key'],
-						'opened'   => (int) $incident['opened_at'],
-					),
-					admin_url( 'admin-post.php' )
-				),
-				'wwfw_missed_csv'
-			);
-			echo '</p><p><a class="button" href="' . esc_url( $csv ) . '">' . esc_html__( 'Download CSV', 'hookvigil-for-woocommerce' ) . '</a></p></div>';
+			) . '</p></div>';
 		}
+		echo '<div class="notice notice-warning inline"><p><strong>' . esc_html__( 'A duplicate is possible.', 'hookvigil-for-woocommerce' ) . '</strong> ' . esc_html(
+			sprintf(
+				/* translators: %s: host name */
+				__( 'If %s already saved this order, for example because it answered too late, sending it again may create it twice. Look for the order there first.', 'hookvigil-for-woocommerce' ),
+				$host
+			)
+		) . '</p></div>';
+
+		echo '<dl class="wwfw-facts">';
+		echo '<dt>' . esc_html__( 'Order', 'hookvigil-for-woocommerce' ) . '</dt><dd><a href="' . esc_url( $order->get_edit_order_url() ) . '">' . esc_html( $number ) . '</a> · ' . esc_html( wc_get_order_status_name( $order->get_status() ) ) . ' · ' . wp_kses_post( $order->get_formatted_order_total() ) . '</dd>';
+		echo '<dt>' . esc_html__( 'Why it is listed', 'hookvigil-for-woocommerce' ) . '</dt><dd>' . esc_html( self::why_listed( $order, $orders['failed'], $orders['topic'] ) ) . '</dd>';
+		echo '<dt>' . esc_html__( 'Webhook', 'hookvigil-for-woocommerce' ) . '</dt><dd>' . esc_html( $webhook->get_name() ) . ' <code>' . esc_html( $webhook->get_topic() ) . '</code></dd>';
+		echo '<dt>' . esc_html__( 'Delivers to', 'hookvigil-for-woocommerce' ) . '</dt><dd>' . esc_html( $host ) . '</dd>';
+		echo '</dl>';
+		echo '<p>' . esc_html__( 'The order is sent once, as it is now. If the delivery fails, it is not repeated and no other order is sent.', 'hookvigil-for-woocommerce' );
+		if ( 'disabled' === $webhook->get_status() ) {
+			echo ' ' . esc_html__( 'The webhook stays disabled: new orders are not delivered until you re-enable it.', 'hookvigil-for-woocommerce' );
+		}
+		echo '</p>';
+
+		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">';
+		foreach ( array(
+			'action'     => 'wwfw_resend',
+			'webhook_id' => $webhook_id,
+			'order_id'   => $order_id,
+			'incident'   => $key,
+			'opened'     => $opened,
+		) as $name => $value ) {
+			echo '<input type="hidden" name="' . esc_attr( $name ) . '" value="' . esc_attr( (string) $value ) . '">';
+		}
+		wp_nonce_field( self::resend_nonce( $webhook_id, $order_id ) );
+		echo '<p class="wwfw-actions"><button type="submit" class="button button-primary">';
+		/* translators: %s: order number */
+		echo esc_html( sprintf( __( 'Send order %s again', 'hookvigil-for-woocommerce' ), $number ) );
+		echo '</button> <a class="button" href="' . esc_url( $back ) . '">' . esc_html__( 'Cancel', 'hookvigil-for-woocommerce' ) . '</a></p></form></div>';
+	}
+
+	/**
+	 * Nonce action of a re-send: bound to the webhook and the order.
+	 *
+	 * @param int $webhook_id Webhook ID.
+	 * @param int $order_id   Order ID.
+	 * @return string
+	 */
+	private static function resend_nonce( $webhook_id, $order_id ) {
+		return 'wwfw_resend_' . $webhook_id . '_' . $order_id;
+	}
+
+	/**
+	 * Why nothing was sent.
+	 *
+	 * @param string $reason   Result kind of WWFW_Resend.
+	 * @param int    $order_id Order ID.
+	 * @return string
+	 */
+	private static function refusal_text( $reason, $order_id ) {
+		$order  = wc_get_order( $order_id );
+		$number = '#' . ( $order ? $order->get_order_number() : $order_id );
+		$texts  = array(
+			'no_webhook' => __( 'This webhook no longer exists.', 'hookvigil-for-woocommerce' ),
+			'topic'      => __( 'The topic of this webhook is not an order topic any more.', 'hookvigil-for-woocommerce' ),
+			'paused'     => __( 'This webhook is paused. Activate it in WooCommerce first.', 'hookvigil-for-woocommerce' ),
+			/* translators: %s: order number */
+			'done'       => sprintf( __( 'Order %s has already been delivered again.', 'hookvigil-for-woocommerce' ), $number ),
+			/* translators: %s: order number */
+			'unlisted'   => sprintf( __( 'Order %s is not in this list any more. It may have been delivered meanwhile or deleted.', 'hookvigil-for-woocommerce' ), $number ),
+			'held'       => __( 'Another plugin on this site holds back deliveries of this webhook.', 'hookvigil-for-woocommerce' ),
+			'busy'       => __( 'Another order is being sent right now. Wait until its result appears and try again.', 'hookvigil-for-woocommerce' ),
+			/* translators: %s: order number */
+			'unreadable' => sprintf( __( 'WooCommerce could not read order %s for this webhook. Check in WooCommerce that the webhook\'s user may view orders.', 'hookvigil-for-woocommerce' ), $number ),
+		);
+		return isset( $texts[ $reason ] ) ? $texts[ $reason ] : '';
+	}
+
+	/**
+	 * Result of the last manual re-send of this user.
+	 */
+	private static function render_resend_notice() {
+		$result = WWFW_Resend::take_result();
+		if ( ! $result ) {
+			return;
+		}
+		$order  = wc_get_order( $result['order'] );
+		$number = '#' . ( $order ? $order->get_order_number() : $result['order'] );
+		if ( 'delivered' === $result['kind'] ) {
+			$type = 'success';
+			$text = sprintf(
+				/* translators: 1: order number, 2: response */
+				__( 'Order %1$s was delivered again. The receiver answered: %2$s.', 'hookvigil-for-woocommerce' ),
+				$number,
+				WWFW_Alert::describe_error( $result['code'] )
+			);
+		} elseif ( 'failed' === $result['kind'] ) {
+			$type = 'error';
+			$text = sprintf(
+				/* translators: 1: order number, 2: error */
+				__( 'Order %1$s was not delivered: %2$s. Nothing else was sent and the attempt is not repeated. The status and the failure counter of the webhook did not change.', 'hookvigil-for-woocommerce' ),
+				$number,
+				WWFW_Alert::describe_error( $result['code'] )
+			);
+		} elseif ( 'error' === $result['kind'] ) {
+			$type = 'error';
+			/* translators: %s: order number */
+			$text = sprintf( __( 'Order %s could not be sent because of an error on this site. The details are in WooCommerce → Status → Logs, source "hookvigil".', 'hookvigil-for-woocommerce' ), $number );
+		} else {
+			$type = 'warning';
+			$text = __( 'Nothing was sent.', 'hookvigil-for-woocommerce' ) . ' ' . self::refusal_text( $result['kind'], $result['order'] );
+		}
+		printf( '<div class="notice notice-%s is-dismissible"><p>%s</p></div>', esc_attr( $type ), esc_html( $text ) );
+	}
+
+	/**
+	 * "Download CSV" button.
+	 *
+	 * @param string $key    Incident key.
+	 * @param int    $opened Opening time of the incident.
+	 */
+	private static function render_csv_button( $key, $opened ) {
+		$csv = wp_nonce_url(
+			add_query_arg(
+				array(
+					'action'   => 'wwfw_missed_csv',
+					'incident' => $key,
+					'opened'   => $opened,
+				),
+				admin_url( 'admin-post.php' )
+			),
+			'wwfw_missed_csv'
+		);
+		echo '<p><a class="button" href="' . esc_url( $csv ) . '">' . esc_html__( 'Download CSV', 'hookvigil-for-woocommerce' ) . '</a></p>';
+	}
+
+	/**
+	 * Number of orders, "1,000+" when the list is full.
+	 *
+	 * @param int $count Number of orders.
+	 * @return string
+	 */
+	private static function count_label( $count ) {
+		return number_format_i18n( $count ) . ( $count >= WWFW_Missed_Orders::LIMIT ? '+' : '' );
+	}
+
+	/**
+	 * Whether deliveries of an active webhook keep failing.
+	 *
+	 * @param WC_Webhook $webhook Webhook.
+	 * @return bool
+	 */
+	private static function is_failing( $webhook ) {
+		return 'active' === $webhook->get_status() && null !== WWFW_Incidents::find_open( 'webhook_failing:' . (int) $webhook->get_id() );
 	}
 
 	/**
@@ -534,6 +888,16 @@ class WWFW_Admin {
 		<h2><?php esc_html_e( 'Thresholds', 'hookvigil-for-woocommerce' ); ?></h2>
 		<table class="form-table" role="presentation">
 			<tr>
+				<th scope="row"><label for="wwfw-streak"><?php esc_html_e( 'Early alert after (failed deliveries in a row)', 'hookvigil-for-woocommerce' ); ?></label></th>
+				<td><input id="wwfw-streak" type="number" min="0" max="100" name="<?php echo esc_attr( $name ); ?>[streak_alert]" value="<?php echo esc_attr( (string) $s['streak_alert'] ); ?>">
+				<p class="description">
+				<?php
+				/* translators: %d: number of failed deliveries in a row */
+				echo esc_html( sprintf( __( 'WooCommerce disables a webhook after %d failed deliveries in a row. Choose a lower number to hear about it before that. 0 turns early alerts off.', 'hookvigil-for-woocommerce' ), WWFW_Monitor::disable_limit() ) );
+				?>
+				</p></td>
+			</tr>
+			<tr>
 				<th scope="row"><label for="wwfw-backlog"><?php esc_html_e( 'Overdue delivery alert after (minutes)', 'hookvigil-for-woocommerce' ); ?></label></th>
 				<td><input id="wwfw-backlog" type="number" min="5" max="240" name="<?php echo esc_attr( $name ); ?>[backlog_minutes]" value="<?php echo esc_attr( (string) $s['backlog_minutes'] ); ?>"></td>
 			</tr>
@@ -589,6 +953,31 @@ class WWFW_Admin {
 	}
 
 	/**
+	 * Send one missed order again (admin-post, POST only).
+	 */
+	public static function handle_resend() {
+		if ( ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== $_SERVER['REQUEST_METHOD'] ) {
+			wp_die( esc_html__( 'Open the order from the list of the webhook and confirm there.', 'hookvigil-for-woocommerce' ), 405 );
+		}
+		if ( ! current_user_can( self::CAPABILITY ) ) {
+			wp_die( esc_html__( 'You do not have permission to do this.', 'hookvigil-for-woocommerce' ), 403 );
+		}
+		// phpcs:disable WordPress.Security.NonceVerification.Missing -- the IDs are part of the nonce action checked below.
+		$webhook_id = isset( $_POST['webhook_id'] ) ? absint( $_POST['webhook_id'] ) : 0;
+		$order_id   = isset( $_POST['order_id'] ) ? absint( $_POST['order_id'] ) : 0;
+		// phpcs:enable
+		check_admin_referer( self::resend_nonce( $webhook_id, $order_id ) );
+		$key    = isset( $_POST['incident'] ) ? sanitize_text_field( wp_unslash( $_POST['incident'] ) ) : '';
+		$opened = isset( $_POST['opened'] ) ? absint( $_POST['opened'] ) : 0;
+
+		// WooCommerce waits up to a minute for the receiver.
+		wc_set_time_limit( 120 );
+		WWFW_Resend::store_result( $webhook_id, $order_id, WWFW_Resend::send( $webhook_id, $order_id, $key, $opened ) );
+		wp_safe_redirect( self::url( array( 'webhook' => $webhook_id ) ) );
+		exit;
+	}
+
+	/**
 	 * Send a test alert (admin-post).
 	 */
 	public static function handle_test_alert() {
@@ -612,6 +1001,14 @@ class WWFW_Admin {
 		check_admin_referer( 'wwfw_missed_csv' );
 		$key      = isset( $_GET['incident'] ) ? sanitize_text_field( wp_unslash( $_GET['incident'] ) ) : '';
 		$opened   = isset( $_GET['opened'] ) ? absint( $_GET['opened'] ) : 0;
+		if ( 0 === strpos( $key, WWFW_Missed_Orders::OTHER_PREFIX ) ) {
+			$webhook = wc_get_webhook( absint( substr( $key, strlen( WWFW_Missed_Orders::OTHER_PREFIX ) ) ) );
+			if ( ! $webhook || ! WWFW_Missed_Orders::supports( $webhook->get_topic() ) ) {
+				wp_die( esc_html__( 'Webhook not found.', 'hookvigil-for-woocommerce' ), 404 );
+			}
+			WWFW_Missed_Orders::output_other_csv( $webhook->get_id() );
+			exit;
+		}
 		$incident = WWFW_Incidents::find( $key, $opened );
 		if ( ! $incident ) {
 			wp_die( esc_html__( 'Outage not found.', 'hookvigil-for-woocommerce' ), 404 );
@@ -666,6 +1063,7 @@ class WWFW_Admin {
 			'active'   => __( 'Active', 'hookvigil-for-woocommerce' ),
 			'paused'   => __( 'Paused', 'hookvigil-for-woocommerce' ),
 			'disabled' => __( 'Disabled', 'hookvigil-for-woocommerce' ),
+			'failing'  => __( 'Failing', 'hookvigil-for-woocommerce' ),
 		);
 		$label  = isset( $labels[ $status ] ) ? $labels[ $status ] : ucfirst( (string) $status );
 		return '<span class="wwfw-status wwfw-status-' . esc_attr( $status ) . '"><span class="wwfw-dot" aria-hidden="true"></span>' . esc_html( $label ) . '</span>';

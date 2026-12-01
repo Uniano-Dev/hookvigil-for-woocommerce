@@ -14,8 +14,8 @@
 .wwfw-status-active .wwfw-dot { background: #02c076; }
 .wwfw-status-disabled { background: #fcf0f1; color: #b32d2e; }
 .wwfw-status-disabled .wwfw-dot { background: #d63638; }
-.wwfw-status-paused { background: #fcf9e8; color: #6e5300; }
-.wwfw-status-paused .wwfw-dot { background: #dba617; }
+.wwfw-status-paused, .wwfw-status-failing { background: #fcf9e8; color: #6e5300; }
+.wwfw-status-paused .wwfw-dot, .wwfw-status-failing .wwfw-dot { background: #dba617; }
 
 /* Summary strip. */
 .wwfw-summary { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 20px; padding: 16px 20px; background: #fff; border: 1px solid #dcdcde; border-left-width: 4px; border-radius: 8px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04); }
@@ -51,6 +51,7 @@
 .wwfw-webhooks .column-actions { text-align: right; }
 .wwfw-webhooks .column-actions .button { max-width: 100%; height: auto; min-height: 32px; white-space: normal; line-height: 1.3; padding-top: 6px; padding-bottom: 6px; }
 .wwfw-webhooks tr.wwfw-row-disabled .column-primary { box-shadow: inset 3px 0 0 #d63638; }
+.wwfw-webhooks tr.wwfw-row-failing .column-primary { box-shadow: inset 3px 0 0 #dba617; }
 .wwfw-mobile-status { display: none; }
 .wwfw-footnote { margin-top: 12px; }
 
@@ -62,8 +63,31 @@
 .wwfw-outage { margin: 0 0 16px; padding: 6px 20px 14px; background: #fff; border: 1px solid #dcdcde; border-left-width: 4px; border-radius: 8px; }
 .wwfw-outage.wwfw-tone-danger { border-left-color: #d63638; }
 .wwfw-outage.wwfw-tone-ok { border-left-color: #02c076; }
+.wwfw-outage.wwfw-tone-warn { border-left-color: #dba617; }
+.wwfw-orders-label { margin: 14px 0 4px; font-weight: 600; }
+.wwfw-orders { margin: 0 0 8px; border-top: 1px solid #f0f0f1; }
+.wwfw-orders li { display: flex; align-items: center; gap: 12px; margin: 0; padding: 5px 0; border-bottom: 1px solid #f0f0f1; }
+.wwfw-order { flex: none; min-width: 64px; font-weight: 600; }
+.wwfw-order-why, .wwfw-facts dd { text-wrap: balance; }
+.wwfw-order-why { flex: 1; min-width: 0; color: #50575e; overflow-wrap: anywhere; }
+.wwfw-orders .button { flex: none; }
+.wwfw-more { margin: 0 0 8px; }
+.wwfw-more summary { padding: 4px 0; color: #2271b1; cursor: pointer; }
+.wwfw-more[open] summary { margin-bottom: 4px; }
+.wwfw-resent .wwfw-orders-label { margin: 0 4px 0 0; color: #007a55; }
+.wwfw-resent-order { display: inline-block; margin-right: 10px; white-space: nowrap; }
+
+/* Confirmation before an order is sent again. */
+.wwfw-card { max-width: 720px; padding: 8px 24px 12px; background: #fff; border: 1px solid #dcdcde; border-radius: 8px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04); }
+.wwfw-card h2 { font-size: 20px; }
+.wwfw-card .notice.inline { margin: 12px 0; }
+.wwfw-facts { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 8px 20px; margin: 18px 0; }
+.wwfw-facts dt { color: #50575e; }
+.wwfw-facts dd { min-width: 0; margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.wwfw-facts code { padding: 2px 6px; border-radius: 4px; background: #f0f0f1; font-size: 12px; font-weight: 400; }
+.wwfw-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .wwfw-outage-period { font-size: 14px; }
-.wwfw-empty { max-width: 760px; margin: 0 0 16px; padding: 8px 20px; background: #fff; border: 1px dashed #c3c4c7; border-radius: 8px; }
+.wwfw-empty { margin: 0 0 16px; padding: 8px 20px; background: #fff; border: 1px dashed #c3c4c7; border-radius: 8px; }
 .wwfw-empty.wwfw-tone-ok { border-style: solid; border-left: 4px solid #02c076; }
 
 /* Settings. */
@@ -78,6 +102,8 @@
 	.wwfw-webhooks .column-actions { width: 18%; }
 }
 
+.wwfw-wrap .form-table input[type="number"] { width: 92px; }
+
 @media screen and (max-width: 782px) {
 	.wwfw-header h1 { font-size: 20px; }
 	.wwfw-summary { padding: 14px 16px; }
@@ -88,5 +114,14 @@
 	.wwfw-webhooks .column-host { white-space: normal; }
 	.wwfw-webhooks tr.is-expanded td.column-status { display: none !important; }
 	.wwfw-webhooks .column-actions { width: auto; text-align: left; }
+	.wwfw-orders li { flex-wrap: wrap; gap: 2px 12px; padding: 8px 0; }
+	.wwfw-order { min-width: 0; }
+	.wwfw-orders .wwfw-order { flex: 1; }
+	.wwfw-order-why { flex: 1 0 100%; order: 3; }
+	.wwfw-card { padding: 4px 16px 8px; }
+	.wwfw-facts { grid-template-columns: 1fr; gap: 2px; }
+	.wwfw-facts dd { margin-bottom: 8px; }
+	.wwfw-actions .button { width: 100%; text-align: center; }
+	.wwfw-wrap .form-table td input.regular-text + label { display: block; margin-top: 10px; }
 	.wwfw-webhooks code, .wwfw-route code { white-space: normal; word-break: normal; overflow-wrap: anywhere; }
 }

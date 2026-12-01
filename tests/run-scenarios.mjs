@@ -1,5 +1,6 @@
 // Boots WordPress Playground with WooCommerce and the plugin, runs tests/scenarios/run-all.php.
 // Usage: node tests/run-scenarios.mjs [phpVersion]   (default 7.4)
+// WooCommerce: WWFW_WC=path/to/woocommerce.zip (default: wordpress.org). Order storage: WWFW_STORAGE=posts (default HPOS).
 // WordPress version: WWFW_WP=beta|nightly|7.1.5 (default latest), e.g. WWFW_WP=beta for the current release candidate.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,12 +15,25 @@ const cli = path.join(root, 'tools', 'node_modules', '@wp-playground', 'cli', 'w
 // The --php flag is ignored when a blueprint is passed, so the version goes into a temporary blueprint copy.
 const blueprint = JSON.parse(readFileSync(path.join(root, 'tests', 'blueprint.json'), 'utf8'));
 blueprint.preferredVersions = { php, wp: process.env.WWFW_WP || 'latest' };
+const mounts = [];
+if (process.env.WWFW_WC) {
+  const zip = path.resolve(process.env.WWFW_WC);
+  mounts.push('--mount-dir-before-install', path.dirname(zip), '/wcbuild');
+  blueprint.steps[0].pluginData = { resource: 'vfs', path: `/wcbuild/${path.basename(zip)}` };
+}
+// Set explicitly: which storage a fresh install picks depends on WooCommerce and the database engine.
+const storage = process.env.WWFW_STORAGE === 'posts' ? "'no'" : "'yes'";
+blueprint.steps.splice(1, 0, {
+  step: 'runPHP',
+  code: `<?php require '/wordpress/wp-load.php'; wc_get_container()->get( Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\DataSynchronizer::class )->create_database_tables(); update_option( 'woocommerce_custom_orders_table_enabled', ${storage} );`,
+});
 const blueprintPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'wwfw-')), 'blueprint.json');
 writeFileSync(blueprintPath, JSON.stringify(blueprint));
 
 const args = [
   cli, 'php',
   '--blueprint', blueprintPath,
+  ...mounts,
   '--mount-dir', path.join(root, 'plugin', 'hookvigil-for-woocommerce'), '/wordpress/wp-content/plugins/hookvigil-for-woocommerce',
   '--mount-dir', path.join(root, 'tests'), '/tests',
   '--', '/tests/scenarios/run-all.php',
