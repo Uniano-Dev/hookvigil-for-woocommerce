@@ -28,9 +28,9 @@ Hookvigil is a webhook monitor for WooCommerce. It tells you about a failed webh
 
 It works with the webhooks you already have, including the ones created by connectors. Nothing to reconfigure, no delivery URLs change, no third-party monitoring service.
 
-= What it does not do =
+= You stay in control =
 
-Hookvigil never sends an order by itself: no automatic retries and no bulk sending. It cannot know whether the receiver already has an order, and cannot guarantee that the receiving system processes it. The delivery log holds metadata only (status, duration, time), so it shows figures and orders, not the content of old requests.
+Hookvigil sends an order again only when you click and confirm, one order at a time, so the receiver gets no surprise retries or bulk sends. Before you confirm, check the order in the receiving system; after sending, you see its answer right away. The delivery log keeps metadata only (status, duration, time): figures and order numbers, without the content of old requests.
 
 = Compatibility =
 
