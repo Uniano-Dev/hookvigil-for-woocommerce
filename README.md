@@ -4,7 +4,7 @@
 
 # Hookvigil – Webhook Monitor & Alerts for WooCommerce
 
-Email, Telegram or Slack alerts for failed and disabled webhooks, a list of missed orders and a button to send each again.
+Email, Telegram or Slack alerts for failed and disabled webhooks and stuck background tasks, a list of missed orders and a button to resend each.
 
 **[Get it from the WordPress plugin directory →](https://wordpress.org/plugins/hookvigil-for-woocommerce/)**
 
@@ -15,10 +15,11 @@ WooCommerce sends orders to other systems — ERPs, CRMs, accounting, fulfilment
 - **Early alert** — after 3 failed deliveries in a row (you choose the number), while the webhook is still active, and a notice when deliveries work again.
 - **Alert when a webhook is disabled** — email, Telegram or Slack, with the webhook, receiving host, readable last error and the orders missed so far. One alert per problem, a daily reminder while it stays broken, and a notice when it recovers.
 - **Missed orders** — every order whose delivery failed and every order created or updated while an order webhook was disabled, with links and a CSV download.
-- **Send again** — a button next to every missed order. One order at a time, with a confirmation, a warning about duplicates and the answer of the receiver. No automatic retries, no bulk sending.
+- **Resend a missed order** — a "Send again" button next to every missed order: a manual retry of the failed delivery. One order at a time, with a confirmation, a warning about duplicates and the answer of the receiver, so you stay in control of every resend.
 - **Re-enable and reset** — clears the failure counter WooCommerce keeps, so one new error does not disable the webhook again.
 - **Webhook health** — status, last successful delivery, failure streak, recent volume and last error for every webhook, on desktop and phone.
 - **Stuck queue warning** — an alert when deliveries are overdue because the background queue stopped.
+- **Background tasks of every plugin** — emails, syncs, subscription renewals and imports run through the same Action Scheduler queue. The Health screen shows overdue and failed tasks with the five hooks that have the most, and you get one alert when they pile up (5 tasks by default) and a notice when the queue runs on time again.
 
 It works with the webhooks you already have. Nothing to reconfigure, no third-party monitoring service.
 

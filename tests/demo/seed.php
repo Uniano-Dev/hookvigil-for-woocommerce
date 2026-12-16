@@ -69,6 +69,17 @@ demo_deliver( $tpl, array_slice( $orders, 0, 4 ), 502 );
 demo_deliver( $erp, $orders, 503 );
 sleep( 1 );
 demo_orders( array( array( 'Liam', 'Novak', 129.00 ), array( 'Sofia', 'Marin', 46.90 ), array( 'Noah', 'Berg', 212.40 ), array( 'Emma', 'Weiss', 58.00 ) ) );
+// Background tasks of another plugin: a stock sync that stopped running and review requests that keep failing.
+// Loopback requests are refused here, so the queue never runs and the numbers stay as seeded.
+for ( $i = 0; $i < 18; $i++ ) {
+	as_schedule_single_action( time() - ( 190 - $i * 7 ) * MINUTE_IN_SECONDS, 'harbor_stock_sync', array( 'batch' => $i + 1 ), 'harbor-stock' );
+}
+for ( $i = 0; $i < 6; $i++ ) {
+	$task = as_schedule_single_action( time() - ( 50 - $i * 5 ) * MINUTE_IN_SECONDS, 'harbor_review_requests', array( 'order' => $i + 1 ), 'harbor-reviews' );
+	ActionScheduler::store()->log_execution( $task );
+	ActionScheduler::store()->mark_failure( $task );
+}
+as_schedule_single_action( time() - 95 * MINUTE_IN_SECONDS, 'harbor_newsletter_digest', array(), 'harbor-mail' );
 WWFW_Monitor::run_checks();
 // The ERP works again, so "Send again" can be tried in the demo. The fulfilment service still fails.
 demo_receiver( 'erp.harbor-supply.example', 200 );

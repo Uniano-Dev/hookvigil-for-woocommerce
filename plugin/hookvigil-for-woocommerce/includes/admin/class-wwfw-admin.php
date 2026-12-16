@@ -347,6 +347,7 @@ class WWFW_Admin {
 			echo '<div class="wwfw-empty"><p><strong>' . esc_html__( 'This store has no webhooks yet.', 'hookvigil-for-woocommerce' ) . '</strong></p>';
 			echo '<p>' . esc_html__( 'Connectors to ERPs, CRMs and automation tools usually create them. Hookvigil starts watching each new webhook automatically.', 'hookvigil-for-woocommerce' ) . '</p>';
 			echo '<p><a class="button" href="' . esc_url( admin_url( 'admin.php?page=wc-settings&tab=advanced&section=webhooks' ) ) . '">' . esc_html__( 'Open WooCommerce webhooks', 'hookvigil-for-woocommerce' ) . '</a></p></div>';
+			self::render_tasks();
 			return;
 		}
 
@@ -396,6 +397,119 @@ class WWFW_Admin {
 		}
 		echo '</tbody></table>';
 		echo '<p class="description wwfw-footnote">' . esc_html__( 'Delivery figures cover deliveries recorded since this plugin was activated. Request and response bodies are never stored.', 'hookvigil-for-woocommerce' ) . '</p>';
+		self::render_tasks();
+	}
+
+	/**
+	 * Background tasks of every plugin in the Action Scheduler queue: status, counts and the top hooks.
+	 */
+	private static function render_tasks() {
+		$tasks     = WWFW_Monitor::tasks_status();
+		$threshold = (int) WWFW_Settings::get( 'tasks_alert' );
+
+		echo '<h2 class="wwfw-section">' . esc_html__( 'Background tasks', 'hookvigil-for-woocommerce' ) . '</h2>';
+		if ( ! $tasks['applicable'] ) {
+			echo '<div class="wwfw-empty"><p>' . esc_html__( 'Action Scheduler is not loaded on this site, so there is no background queue to show.', 'hookvigil-for-woocommerce' ) . '</p></div>';
+			return;
+		}
+
+		$overdue = $tasks['overdue'];
+		$failed  = $tasks['failed_1h'];
+		$problem = $threshold > 0 && ( $overdue >= $threshold || $failed >= $threshold );
+		if ( $overdue && ( ! $problem || $overdue >= $threshold ) ) {
+			/* translators: %s: number of tasks */
+			$headline = sprintf( _n( '%s background task is overdue', '%s background tasks are overdue', $overdue, 'hookvigil-for-woocommerce' ), number_format_i18n( $overdue ) );
+		} elseif ( $failed ) {
+			/* translators: %s: number of tasks */
+			$headline = sprintf( _n( '%s background task failed in the last hour', '%s background tasks failed in the last hour', $failed, 'hookvigil-for-woocommerce' ), number_format_i18n( $failed ) );
+		} else {
+			$headline = __( 'Background tasks run on time', 'hookvigil-for-woocommerce' );
+		}
+		$tone = $problem ? 'warn' : ( ( $overdue || $failed ) ? 'info' : 'ok' );
+
+		$facts = array(
+			$overdue
+				/* translators: 1: number of tasks, 2: waiting time such as "3 hours" */
+				? sprintf( __( 'Overdue: %1$s, the oldest waits %2$s', 'hookvigil-for-woocommerce' ), number_format_i18n( $overdue ), WWFW_Alert::duration( $tasks['oldest_minutes'] ) )
+				: __( 'Overdue: none', 'hookvigil-for-woocommerce' ),
+			/* translators: 1: tasks failed in the last hour, 2: tasks failed in the last 24 hours */
+			sprintf( __( 'Failed: %1$s in the last hour, %2$s in 24 h', 'hookvigil-for-woocommerce' ), number_format_i18n( $failed ), number_format_i18n( $tasks['failed_24h'] ) ),
+		);
+		$rule = $threshold
+			/* translators: 1: waiting time such as "1 hour", 2: number of tasks */
+			? sprintf( _n( 'A task counts as overdue %1$s after its time. Alert at %2$s task.', 'A task counts as overdue %1$s after its time. Alert at %2$s tasks.', $threshold, 'hookvigil-for-woocommerce' ), WWFW_Alert::duration( $tasks['minutes'] ), number_format_i18n( $threshold ) )
+			/* translators: %s: waiting time such as "1 hour" */
+			: sprintf( __( 'A task counts as overdue %s after its time. Alerts for background tasks are off.', 'hookvigil-for-woocommerce' ), WWFW_Alert::duration( $tasks['minutes'] ) );
+
+		echo '<div class="wwfw-tasks wwfw-tone-' . esc_attr( $tone ) . '"><div class="wwfw-tasks-head">';
+		echo '<span class="wwfw-dot" aria-hidden="true"></span><div>';
+		echo '<p class="wwfw-summary-title">' . esc_html( $headline ) . '</p>';
+		echo '<p class="wwfw-summary-meta">' . esc_html( implode( ' · ', $facts ) ) . '</p>';
+		echo '<p class="wwfw-summary-meta wwfw-muted">' . esc_html__( 'Tasks of every plugin in the Action Scheduler queue.', 'hookvigil-for-woocommerce' ) . ' ' . esc_html( $rule ) . ' <a href="' . esc_url( self::url( array( 'tab' => 'settings' ) ) . '#wwfw-tasks-alert' ) . '">' . esc_html__( 'Change', 'hookvigil-for-woocommerce' ) . '</a></p>';
+		echo '</div></div>';
+
+		if ( $tasks['hooks'] ) {
+			$columns = array(
+				'overdue' => __( 'Overdue', 'hookvigil-for-woocommerce' ),
+				'failed'  => __( 'Failed, 24 h', 'hookvigil-for-woocommerce' ),
+				'oldest'  => __( 'Oldest waiting', 'hookvigil-for-woocommerce' ),
+				'open'    => __( 'Open', 'hookvigil-for-woocommerce' ),
+			);
+			echo '<table class="wp-list-table widefat striped table-view-list wwfw-hooks"><thead><tr>';
+			echo '<th scope="col" class="column-primary">' . esc_html__( 'Hook', 'hookvigil-for-woocommerce' ) . '</th>';
+			foreach ( $columns as $key => $heading ) {
+				$label = ( 'open' === $key ) ? '<span class="screen-reader-text">' . esc_html( $heading ) . '</span>' : esc_html( $heading );
+				echo '<th scope="col" class="column-' . esc_attr( $key ) . '">' . $label . '</th>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+			}
+			echo '</tr></thead><tbody>';
+			foreach ( $tasks['hooks'] as $hook ) {
+				$links = array();
+				if ( $hook['overdue'] ) {
+					$links[] = '<a href="' . esc_url( self::scheduled_actions_url( 'past-due', $hook['hook'] ) ) . '">' . esc_html__( 'Past-due', 'hookvigil-for-woocommerce' ) . '</a>';
+				}
+				if ( $hook['failed'] ) {
+					$links[] = '<a href="' . esc_url( self::scheduled_actions_url( 'failed', $hook['hook'] ) ) . '">' . esc_html__( 'Failed', 'hookvigil-for-woocommerce' ) . '</a>';
+				}
+				$cells = array(
+					'overdue' => esc_html( number_format_i18n( $hook['overdue'] ) ),
+					'failed'  => esc_html( number_format_i18n( $hook['failed'] ) ),
+					'oldest'  => $hook['overdue'] ? esc_html( WWFW_Alert::duration( $hook['oldest_minutes'] ) ) : '<span class="wwfw-muted">—</span>',
+					'open'    => implode( ' · ', $links ),
+				);
+				echo '<tr><td class="column-primary"><code class="wwfw-hook">' . esc_html( $hook['hook'] ) . '</code>';
+				echo '<span class="wwfw-mobile-status wwfw-muted">' . esc_html( WWFW_Alert::hook_counts( $hook['overdue'], $hook['failed'] ) ) . '</span>';
+				echo '<button type="button" class="toggle-row"><span class="screen-reader-text">' . esc_html__( 'Show more details', 'hookvigil-for-woocommerce' ) . '</span></button></td>';
+				foreach ( $columns as $key => $heading ) {
+					echo '<td class="column-' . esc_attr( $key ) . '" data-colname="' . esc_attr( $heading ) . '">' . $cells[ $key ] . '</td>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every cell escaped above.
+				}
+				echo '</tr>';
+			}
+			echo '</tbody></table>';
+		}
+
+		echo '<p class="wwfw-tasks-links">';
+		echo '<a class="button" href="' . esc_url( self::scheduled_actions_url( 'past-due' ) ) . '">' . esc_html__( 'Past-due tasks', 'hookvigil-for-woocommerce' ) . '</a> ';
+		echo '<a class="button" href="' . esc_url( self::scheduled_actions_url( 'failed' ) ) . '">' . esc_html__( 'Failed tasks', 'hookvigil-for-woocommerce' ) . '</a>';
+		echo '</p></div>';
+	}
+
+	/**
+	 * WooCommerce → Status → Scheduled Actions, filtered by status and optionally by hook.
+	 *
+	 * @param string $status past-due|failed.
+	 * @param string $hook   Hook name or ''.
+	 * @return string
+	 */
+	private static function scheduled_actions_url( $status, $hook = '' ) {
+		$args = array(
+			'page'   => 'wc-status',
+			'tab'    => 'action-scheduler',
+			'status' => $status,
+		);
+		if ( '' !== $hook ) {
+			$args['s'] = $hook;
+		}
+		return add_query_arg( array_map( 'rawurlencode', $args ), admin_url( 'admin.php' ) );
 	}
 
 	/**
@@ -900,6 +1014,16 @@ class WWFW_Admin {
 			<tr>
 				<th scope="row"><label for="wwfw-backlog"><?php esc_html_e( 'Overdue delivery alert after (minutes)', 'hookvigil-for-woocommerce' ); ?></label></th>
 				<td><input id="wwfw-backlog" type="number" min="5" max="240" name="<?php echo esc_attr( $name ); ?>[backlog_minutes]" value="<?php echo esc_attr( (string) $s['backlog_minutes'] ); ?>"></td>
+			</tr>
+			<tr id="wwfw-tasks-alert">
+				<th scope="row"><label for="wwfw-tasks"><?php esc_html_e( 'Background task alert at (tasks)', 'hookvigil-for-woocommerce' ); ?></label></th>
+				<td><input id="wwfw-tasks" type="number" min="0" max="10000" name="<?php echo esc_attr( $name ); ?>[tasks_alert]" value="<?php echo esc_attr( (string) $s['tasks_alert'] ); ?>">
+				<p class="description"><?php esc_html_e( 'Watches the tasks of every plugin in the Action Scheduler queue: emails, syncs, subscriptions, imports. You get an alert when this many tasks are overdue, or failed in the last hour, and a notice when they run on time again. 0 turns this alert off.', 'hookvigil-for-woocommerce' ); ?></p></td>
+			</tr>
+			<tr>
+				<th scope="row"><label for="wwfw-tasks-minutes"><?php esc_html_e( 'A background task is overdue after (minutes)', 'hookvigil-for-woocommerce' ); ?></label></th>
+				<td><input id="wwfw-tasks-minutes" type="number" min="15" max="1440" name="<?php echo esc_attr( $name ); ?>[tasks_minutes]" value="<?php echo esc_attr( (string) $s['tasks_minutes'] ); ?>">
+				<p class="description"><?php esc_html_e( 'On stores with little traffic WP-Cron runs less often; a longer time avoids alerts about tasks that are only a little late.', 'hookvigil-for-woocommerce' ); ?></p></td>
 			</tr>
 			<tr>
 				<th scope="row"><label for="wwfw-reminder"><?php esc_html_e( 'Remind every (hours) while a problem is open', 'hookvigil-for-woocommerce' ); ?></label></th>

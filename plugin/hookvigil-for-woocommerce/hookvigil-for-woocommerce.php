@@ -2,8 +2,8 @@
 /**
  * Plugin Name:          Hookvigil – Webhook Monitor & Alerts for WooCommerce
  * Plugin URI:           https://uniano.dev/en/products/hookvigil/
- * Description:          Alerts you by email, Telegram or Slack when WooCommerce disables a webhook or webhook deliveries get stuck, shows which orders were missed and lets you send them again.
- * Version:              0.5.0
+ * Description:          Alerts you by email, Telegram or Slack when WooCommerce disables a webhook, deliveries or background tasks get stuck, shows which orders were missed and lets you resend them.
+ * Version:              0.6.0
  * Requires at least:    6.5
  * Requires PHP:         7.4
  * Requires Plugins:     woocommerce
@@ -20,7 +20,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'WWFW_VERSION', '0.5.0' );
+define( 'WWFW_VERSION', '0.6.0' );
 define( 'WWFW_FILE', __FILE__ );
 define( 'WWFW_DIR', plugin_dir_path( __FILE__ ) );
 

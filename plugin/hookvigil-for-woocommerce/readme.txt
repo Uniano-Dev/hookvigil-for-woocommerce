@@ -1,36 +1,37 @@
 === Hookvigil – Webhook Monitor & Alerts for WooCommerce ===
 Contributors: uniano
-Tags: woocommerce, webhooks, webhook monitor, failed webhook, alerts
+Tags: woocommerce, webhooks, webhook monitor, webhook retry, alerts
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.5.0
+Stable tag: 0.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Webhook monitor: email, Telegram or Slack alerts for failed and disabled webhooks, a list of missed orders and a button to send each again.
+Webhook monitor: alerts for failed and disabled webhooks and stuck background tasks, a list of missed orders and a button to resend each.
 
 == Description ==
 
 WooCommerce sends orders to other systems — ERPs, CRMs, accounting, fulfilment, Zapier, Make, n8n — through webhooks. When the receiving system fails several times in a row (a timeout, a deploy, an expired certificate), **WooCommerce silently disables the webhook**. It sends no notice and never retries. Orders keep coming in, but they stop reaching the other system until someone notices days later.
 
-Hookvigil is a webhook monitor for WooCommerce. It tells you about a failed webhook within minutes, shows which orders were missed and lets you send them again one by one.
+Hookvigil is a webhook monitor for WooCommerce. It tells you about a failed webhook within minutes, shows which orders were missed and lets you resend them one by one. It also watches the background tasks of every plugin, so a stuck sync or email queue does not go unnoticed.
 
 = What it does =
 
 * **Warns you before WooCommerce disables a webhook** — after 3 failed deliveries in a row (you choose the number) you get an alert while the webhook is still active, and a notice when deliveries work again.
 * **Alerts when a webhook is disabled** — a clear email, Telegram or Slack message with the webhook, receiving host, readable last error, time in your time zone and the number of orders missed so far. One alert per problem, a reminder every 24 hours while it stays broken, and a notice when it recovers.
 * **Lists the orders that were missed** — for order webhooks, every order whose delivery failed and every order created or updated while the webhook was disabled, with links and a CSV download, so you know what the other system lacks. Short failures that healed by themselves are listed too.
-* **Sends a missed order again** — a button next to every order in the list. You see where it goes and a warning that a duplicate is possible, you confirm, and WooCommerce delivers the order as it is now. The answer of the receiver is shown straight away.
+* **Resends a missed order** — a "Send again" button next to every order in the list: a manual retry of the failed delivery. You see where it goes and a warning that a duplicate is possible, you confirm, and WooCommerce delivers the order as it is now. The answer of the receiver is shown straight away.
 * **Re-enable and reset in one click** — WooCommerce keeps the old failure counter when you re-activate a webhook, so a single new error disables it again. "Re-enable and reset" clears it.
 * **Webhook health at a glance** — status, last successful delivery, failure streak, 24-hour volume and last error for every webhook, on desktop and phone.
 * **Stuck queue warning** — if the background queue stops (for example when WP-Cron is not running), deliveries wait silently. You get an alert when they are overdue.
+* **Background tasks of every plugin** — emails, syncs, subscriptions and imports run through the same Action Scheduler queue. Hookvigil counts overdue and failed tasks of every plugin, shows the five hooks with the most of them on the Health screen, with links to their log, and alerts you at the threshold you choose (5 tasks by default), with a notice when they run on time again.
 
 It works with the webhooks you already have, including the ones created by connectors. Nothing to reconfigure, no delivery URLs change, no third-party monitoring service.
 
 = You stay in control =
 
-Hookvigil sends an order again only when you click and confirm, one order at a time, so the receiver gets no surprise retries or bulk sends. Before you confirm, check the order in the receiving system; after sending, you see its answer right away. The delivery log keeps metadata only (status, duration, time): figures and order numbers, without the content of old requests.
+Hookvigil resends an order only when you click and confirm, one order at a time, so the receiver gets no surprise retries or bulk sends. Before you confirm, check the order in the receiving system; after sending, you see its answer right away. The delivery log keeps metadata only (status, duration, time): figures and order numbers, without the content of old requests.
 
 = Compatibility =
 
@@ -38,14 +39,14 @@ WordPress 6.5+, WooCommerce 9.0+, PHP 7.4+. High-Performance Order Storage (HPOS
 
 = Privacy =
 
-The plugin stores delivery metadata only (webhook ID, topic, resource ID, HTTP status or error code, duration and time) for 7 days by default. So that the list of an outage stays complete, the IDs of its undelivered orders, with the last response code and the time of the last attempt, are kept with the outage until 30 days after it ends. When you send an order again, its ID, the response code and the time are kept with the outage or the delivery history; the result is kept for you until it has been shown. Request and response bodies are never stored. The plugin makes no outgoing requests except the alerts you configure (email through your site's mail setup, the Telegram Bot API at api.telegram.org and your Slack incoming webhook) and the orders you choose to send again. No tracking, no telemetry.
+The plugin stores delivery metadata only (webhook ID, topic, resource ID, HTTP status or error code, duration and time) for 7 days by default. So that the list of an outage stays complete, the IDs of its undelivered orders, with the last response code and the time of the last attempt, are kept with the outage until 30 days after it ends. When you send an order again, its ID, the response code and the time are kept with the outage or the delivery history; the result is kept for you until it has been shown. For background tasks, only their numbers and the names of up to five hooks are kept with the alert, never the data of a task. Request and response bodies are never stored. The plugin makes no outgoing requests except the alerts you configure (email through your site's mail setup, the Telegram Bot API at api.telegram.org and your Slack incoming webhook) and the orders you choose to send again. No tracking, no telemetry.
 
 == External services ==
 
 Hookvigil sends alerts only through the channels you turn on in **WooCommerce → Hookvigil → Alerts & settings**. Nothing is sent to Telegram or Slack until you enable the channel and enter its details.
 
 **Telegram Bot API** (api.telegram.org, provided by Telegram Messenger Inc.)
-Used to deliver alerts to your Telegram chat through your own bot. When an alert is sent (deliveries to a webhook keep failing or work again, a webhook is disabled, still disabled after the reminder interval, active again, webhook deliveries are overdue, or you click "Send test alert"), the plugin sends your bot token (in the request URL), your chat ID and the alert text. The alert text contains your store name, the webhook name and topic, the receiving host name, the last error, the time, the number of failed deliveries in a row, the number of missed orders and a link to this plugin's admin page on your site. No customer or order details are sent.
+Used to deliver alerts to your Telegram chat through your own bot. When an alert is sent (deliveries to a webhook keep failing or work again, a webhook is disabled, still disabled after the reminder interval, active again, webhook deliveries are overdue, background tasks are overdue or failing or run on time again, or you click "Send test alert"), the plugin sends your bot token (in the request URL), your chat ID and the alert text. The alert text contains your store name, the webhook name and topic, the receiving host name, the last error, the time, the number of failed deliveries in a row, the number of missed orders, for background tasks their numbers and the names of up to five hooks, and a link to this plugin's admin page on your site. No customer or order details are sent.
 Terms: https://telegram.org/tos/bot-developers — Privacy policy: https://telegram.org/privacy
 
 **Slack incoming webhooks** (hooks.slack.com or the webhook URL you enter, provided by Slack Technologies, LLC)
@@ -86,9 +87,13 @@ Orders whose last delivery to the webhook failed, and orders created or updated 
 
 No work is added to checkout or order creation. The plugin writes one small database row per webhook delivery; alerts and checks run in the background.
 
-= Does it re-send the missed orders? =
+= Does it resend the missed orders? =
 
-Only when you ask for it, one order at a time. Open the webhook, click "Send again" next to the order, read the warning and confirm. WooCommerce sends the order as it is now, signed like any other delivery. There are no automatic retries and no bulk sending; for many orders, use the CSV and import them in the receiving system.
+Yes, when you ask for it, one order at a time. Open the webhook, click "Send again" next to the order, read the warning and confirm. WooCommerce sends the order as it is now, signed like any other delivery. Every resend is your decision, so the receiver never gets a burst of retries; for many orders, use the CSV and import them in the receiving system.
+
+= Can I retry or replay a failed webhook delivery? =
+
+Yes, for order webhooks. Every order whose delivery failed is in the list on the webhook page with a "Send again" button, so you can retry it once the receiving system works again. A replay sends the order as it is now, with a fresh signature: Hookvigil keeps metadata only, so the receiver always gets current data.
 
 = Can sending again create a duplicate? =
 
@@ -102,18 +107,25 @@ The webhook has to be about orders and must not be paused, and the order must st
 
 Yes. Orders are read only through WooCommerce APIs, and compatibility with High-Performance Order Storage and the Cart and Checkout blocks is declared.
 
+= Does it watch other background tasks? =
+
+Yes. WooCommerce and many plugins run emails, syncs, subscription renewals and imports through Action Scheduler. Hookvigil counts the tasks of every plugin that are overdue (60 minutes after their time by default) or failed, lists the five hooks with the most of them on the Health screen with links to WooCommerce → Status → Scheduled Actions, and sends an alert at 5 tasks. Both numbers are in **Alerts & settings**; 0 turns this alert off. Hookvigil reads the queue only; the tasks stay with the plugins that scheduled them.
+
 = What happens if WP-Cron does not run on my site? =
 
 Background checks then run when an administrator opens the WordPress admin, and the plugin warns you that scheduled tasks are not running — which also delays webhook deliveries.
 
 == Screenshots ==
 
-1. Every webhook's health at a glance.
+1. Every webhook's health at a glance, with the background tasks of every plugin.
 2. Orders that were not delivered, each with a button to send it again.
 3. Email, Telegram and Slack alert settings.
 4. The email alert for a disabled webhook.
 
 == Upgrade Notice ==
+
+= 0.6.0 =
+Alerts when background tasks of any plugin are overdue or failing, with the hooks behind them on the Health screen.
 
 = 0.5.0 =
 Send a missed order again from the list, one at a time, with a warning about duplicates.
@@ -128,6 +140,11 @@ Tested with WordPress 7.2 and PHP 8.5; the missed-orders CSV no longer triggers 
 New name and a quieter admin notice.
 
 == Changelog ==
+
+= 0.6.0 =
+* New: Hookvigil watches the background tasks of every plugin in the Action Scheduler queue. The Health screen shows overdue and failed tasks and the five hooks with the most of them, with links to their log; an alert goes out at 5 tasks (adjustable, 0 turns it off), with a notice when they run on time again.
+* New: two settings, "Background task alert at" and "A background task is overdue after".
+* Readme: the manual resend (retry) of a failed delivery is described in the words people search for.
 
 = 0.5.0 =
 * New: "Send again" next to every missed order. One order at a time, with a confirmation, a warning about duplicates and the answer of the receiver. No automatic retries, no bulk sending.

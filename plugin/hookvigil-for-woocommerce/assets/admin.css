@@ -125,3 +125,33 @@
 	.wwfw-wrap .form-table td input.regular-text + label { display: block; margin-top: 10px; }
 	.wwfw-webhooks code, .wwfw-route code { white-space: normal; word-break: normal; overflow-wrap: anywhere; }
 }
+
+/* Background tasks of every plugin. */
+.wwfw-section { margin: 32px 0 12px; font-size: 16px; }
+.wwfw-tasks { margin: 0 0 20px; padding: 16px 20px; background: #fff; border: 1px solid #dcdcde; border-left-width: 4px; border-radius: 8px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04); }
+.wwfw-tasks-head { display: flex; align-items: flex-start; gap: 14px; }
+.wwfw-tasks-head > .wwfw-dot { width: 12px; height: 12px; margin-top: 5px; }
+.wwfw-tasks.wwfw-tone-ok .wwfw-tasks-head > .wwfw-dot { background: #02c076; box-shadow: 0 0 0 4px rgba(2, 192, 118, .15); }
+.wwfw-tasks.wwfw-tone-warn .wwfw-tasks-head > .wwfw-dot { background: #dba617; box-shadow: 0 0 0 4px rgba(219, 166, 23, .15); }
+.wwfw-tasks.wwfw-tone-info .wwfw-tasks-head > .wwfw-dot { background: #72aee6; }
+.wwfw-tasks .wwfw-summary-meta + .wwfw-summary-meta { margin-top: 2px; }
+.wwfw-hooks { margin-top: 16px; table-layout: fixed; border-radius: 6px; overflow: hidden; box-shadow: none; }
+.wwfw-hooks th, .wwfw-hooks td { vertical-align: middle; overflow-wrap: break-word; }
+.wwfw-hooks .column-primary { width: 40%; }
+.wwfw-hooks .column-overdue, .wwfw-hooks .column-failed { width: 12%; white-space: nowrap; }
+.wwfw-hooks .column-oldest { width: 16%; }
+.wwfw-hooks .column-open { width: 20%; text-align: right; }
+.wwfw-hook { display: inline-block; max-width: 100%; padding: 2px 6px; border-radius: 4px; background: #f0f0f1; font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
+.wwfw-tasks-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
+
+@media screen and (max-width: 782px) {
+	.wwfw-tasks { padding: 14px 16px; }
+	.wwfw-hooks .wwfw-mobile-status { margin-top: 6px; font-size: 13px; }
+	.wwfw-hooks { table-layout: auto; }
+	.wwfw-hooks td.column-primary { display: block; width: auto; }
+	/* WordPress 7.2 lays out list-table rows as wrapping flex rows on phones: one cell per line. */
+	.wwfw-hooks td, .wwfw-webhooks td { flex: 0 0 100%; box-sizing: border-box; }
+	.wwfw-hooks td.column-primary::before { display: none; content: none; }
+	.wwfw-hooks .column-open { width: auto; text-align: left; }
+	.wwfw-tasks-links .button { flex: 1 1 auto; text-align: center; }
+}

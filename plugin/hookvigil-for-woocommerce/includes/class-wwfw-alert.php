@@ -57,6 +57,10 @@ class WWFW_Alert {
 			return self::finish( $alert, $incident, $event );
 		}
 
+		if ( 'queue_tasks' === $incident['type'] ) {
+			return self::finish( self::tasks( $incident, $event ), $incident, $event );
+		}
+
 		$webhook_id = (int) $incident['webhook_id'];
 		$name       = '' !== $incident['name'] ? $incident['name'] : '#' . $webhook_id;
 		$host       = '';
@@ -194,6 +198,127 @@ class WWFW_Alert {
 			'note'    => sprintf( __( 'WooCommerce disables a webhook after %d failed deliveries in a row and does not repeat them. Fix the receiving system before that happens.', 'hookvigil-for-woocommerce' ), $limit ),
 			'button'  => $button,
 		);
+	}
+
+	/**
+	 * Alert for overdue or failed background tasks of every hook.
+	 *
+	 * @param array  $incident Incident.
+	 * @param string $event    open|reminder|recovered.
+	 * @return array
+	 */
+	private static function tasks( array $incident, $event ) {
+		$store  = self::store_name();
+		$button = array( __( 'Open Hookvigil', 'hookvigil-for-woocommerce' ), WWFW_Admin::url() );
+
+		if ( 'recovered' === $event ) {
+			return array(
+				/* translators: %s: store name */
+				'subject' => sprintf( __( '[%s] Background tasks run on time again', 'hookvigil-for-woocommerce' ), $store ),
+				'title'   => __( 'Background tasks run on time again', 'hookvigil-for-woocommerce' ),
+				'tone'    => 'ok',
+				'intro'   => __( 'Overdue and failed background tasks are below your alert threshold again.', 'hookvigil-for-woocommerce' ),
+				'rows'    => array(
+					/* translators: 1: start time, 2: end time */
+					array( __( 'Problem', 'hookvigil-for-woocommerce' ), sprintf( __( '%1$s to %2$s', 'hookvigil-for-woocommerce' ), self::format_time( (int) $incident['opened_at'], false ), self::format_time( (int) $incident['closed_at'] ) ) ),
+				),
+				'button'  => $button,
+			);
+		}
+
+		$details = json_decode( (string) $incident['details'], true );
+		$details = array_merge(
+			array(
+				'minutes'        => 0,
+				'overdue'        => 0,
+				'oldest_minutes' => 0,
+				'failed_1h'      => 0,
+				'failed_24h'     => 0,
+				'hooks'          => array(),
+			),
+			is_array( $details ) ? $details : array()
+		);
+		$overdue  = (int) $details['overdue'];
+		$failed   = (int) $details['failed_1h'];
+		$reminder = ( 'reminder' === $event );
+		// The subject names what crossed the threshold; overdue tasks first.
+		$is_late = $overdue >= max( 1, (int) WWFW_Settings::get( 'tasks_alert' ) ) || ! $failed;
+
+		if ( $is_late ) {
+			$subject = sprintf(
+				/* translators: 1: store name, 2: number of tasks, 3: waiting time such as "3 hours" */
+				_n( '[%1$s] %2$s background task is overdue (oldest %3$s)', '[%1$s] %2$s background tasks are overdue (oldest %3$s)', $overdue, 'hookvigil-for-woocommerce' ),
+				$store,
+				number_format_i18n( $overdue ),
+				self::duration( (int) $details['oldest_minutes'] )
+			);
+			$title   = $reminder ? __( 'Background tasks still overdue', 'hookvigil-for-woocommerce' ) : __( 'Background tasks are overdue', 'hookvigil-for-woocommerce' );
+			$intro   = __( 'Scheduled tasks of your plugins (emails, syncs, subscriptions, imports) are not running on time. Most often WP-Cron is not running, or one task keeps timing out.', 'hookvigil-for-woocommerce' );
+		} else {
+			$subject = sprintf(
+				/* translators: 1: store name, 2: number of tasks */
+				_n( '[%1$s] %2$s background task failed in the last hour', '[%1$s] %2$s background tasks failed in the last hour', $failed, 'hookvigil-for-woocommerce' ),
+				$store,
+				number_format_i18n( $failed )
+			);
+			$title   = $reminder ? __( 'Background tasks still failing', 'hookvigil-for-woocommerce' ) : __( 'Background tasks are failing', 'hookvigil-for-woocommerce' );
+			$intro   = __( 'Scheduled tasks of your plugins keep failing. The log of each task shows the reason its plugin reported.', 'hookvigil-for-woocommerce' );
+		}
+
+		$rows = array(
+			/* translators: %s: waiting time such as "1 hour" */
+			array( sprintf( __( 'Overdue (more than %s)', 'hookvigil-for-woocommerce' ), self::duration( (int) $details['minutes'] ) ), number_format_i18n( $overdue ) ),
+		);
+		if ( $overdue ) {
+			$rows[] = array( __( 'Oldest waiting', 'hookvigil-for-woocommerce' ), self::duration( (int) $details['oldest_minutes'] ) );
+		}
+		$rows[] = array( __( 'Failed in the last hour', 'hookvigil-for-woocommerce' ), number_format_i18n( $failed ) );
+		$rows[] = array( __( 'Failed in the last 24 hours', 'hookvigil-for-woocommerce' ), number_format_i18n( (int) $details['failed_24h'] ) );
+		foreach ( (array) $details['hooks'] as $hook ) {
+			if ( is_array( $hook ) && isset( $hook['hook'] ) ) {
+				$rows[] = array( (string) $hook['hook'], self::hook_counts( (int) $hook['overdue'], (int) $hook['failed'] ) );
+			}
+		}
+
+		return array(
+			'subject' => $subject,
+			'title'   => $title,
+			'tone'    => 'warn',
+			'intro'   => $intro,
+			'rows'    => $rows,
+			'note'    => __( 'Every task and its log are under WooCommerce → Status → Scheduled Actions. The plugin that scheduled a task decides what happens to it.', 'hookvigil-for-woocommerce' ),
+			'button'  => $button,
+		);
+	}
+
+	/**
+	 * "3 overdue, 2 failed in 24 h" for one hook.
+	 *
+	 * @param int $overdue Overdue actions.
+	 * @param int $failed  Actions failed in the last 24 hours.
+	 * @return string
+	 */
+	public static function hook_counts( $overdue, $failed ) {
+		$parts = array();
+		if ( $overdue ) {
+			/* translators: %s: number of tasks */
+			$parts[] = sprintf( __( '%s overdue', 'hookvigil-for-woocommerce' ), number_format_i18n( $overdue ) );
+		}
+		if ( $failed ) {
+			/* translators: %s: number of tasks */
+			$parts[] = sprintf( __( '%s failed in 24 h', 'hookvigil-for-woocommerce' ), number_format_i18n( $failed ) );
+		}
+		return implode( ', ', $parts );
+	}
+
+	/**
+	 * A number of minutes as words: "45 mins", "3 hours", "2 days".
+	 *
+	 * @param int $minutes Minutes.
+	 * @return string
+	 */
+	public static function duration( $minutes ) {
+		return human_time_diff( 0, max( 1, (int) $minutes ) * MINUTE_IN_SECONDS );
 	}
 
 	/**

@@ -30,6 +30,8 @@ class WWFW_Settings {
 			'slack_webhook_url' => '',
 			'streak_alert'      => 3,
 			'backlog_minutes'   => 15,
+			'tasks_alert'       => 5,
+			'tasks_minutes'     => 60,
 			'reminder_hours'    => 24,
 			'retention_days'    => 7,
 		);
@@ -167,6 +169,8 @@ class WWFW_Settings {
 
 		$out['streak_alert']    = self::clamp( ( isset( $input['streak_alert'] ) && '' !== $input['streak_alert'] ) ? $input['streak_alert'] : 3, 0, 100 );
 		$out['backlog_minutes'] = self::clamp( isset( $input['backlog_minutes'] ) ? $input['backlog_minutes'] : 15, 5, 240 );
+		$out['tasks_alert']     = self::clamp( ( isset( $input['tasks_alert'] ) && '' !== $input['tasks_alert'] ) ? $input['tasks_alert'] : 5, 0, 10000 );
+		$out['tasks_minutes']   = self::clamp( isset( $input['tasks_minutes'] ) ? $input['tasks_minutes'] : 60, 15, 1440 );
 		$out['reminder_hours']  = self::clamp( isset( $input['reminder_hours'] ) ? $input['reminder_hours'] : 24, 1, 168 );
 		$out['retention_days']  = self::clamp( isset( $input['retention_days'] ) ? $input['retention_days'] : 7, 1, 30 );
 

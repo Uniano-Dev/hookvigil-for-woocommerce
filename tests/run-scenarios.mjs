@@ -27,6 +27,11 @@ blueprint.steps.splice(1, 0, {
   step: 'runPHP',
   code: `<?php require '/wordpress/wp-load.php'; wc_get_container()->get( Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\DataSynchronizer::class )->create_database_tables(); update_option( 'woocommerce_custom_orders_table_enabled', ${storage} );`,
 });
+// With WooCommerce 11.3.2 the option alone ended up as HPOS (2026-12-16); a must-use plugin keeps the choice.
+blueprint.steps.splice(2, 0, {
+  step: 'runPHP',
+  code: `<?php @mkdir( '/wordpress/wp-content/mu-plugins' ); file_put_contents( '/wordpress/wp-content/mu-plugins/wwfw-storage.php', "<?php add_filter( 'pre_option_woocommerce_custom_orders_table_enabled', static function () { return ${storage}; } );" );`,
+});
 const blueprintPath = path.join(mkdtempSync(path.join(os.tmpdir(), 'wwfw-')), 'blueprint.json');
 writeFileSync(blueprintPath, JSON.stringify(blueprint));
 

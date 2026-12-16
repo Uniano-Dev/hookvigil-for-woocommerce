@@ -14,6 +14,8 @@ class WWFW_Monitor {
 
 	const DELIVERY_HOOK = 'woocommerce_deliver_webhook_async';
 	const QUEUE_KEY     = 'queue_backlog';
+	const TASKS_KEY     = 'queue_tasks';
+	const TOP_HOOKS     = 5;
 
 	/**
 	 * Callback for `woocommerce_webhook_disabled_due_delivery_failures`.
@@ -72,6 +74,7 @@ class WWFW_Monitor {
 		try {
 			self::check_webhooks();
 			self::check_queue();
+			self::check_tasks();
 			WWFW_Plugin::update_state( array( 'last_check_at' => time() ) );
 			self::dispatch_alerts();
 		} catch ( Throwable $e ) {
@@ -235,6 +238,203 @@ class WWFW_Monitor {
 	}
 
 	/**
+	 * Overdue and failed actions of every hook in the Action Scheduler queue. Read only: nothing is run,
+	 * cancelled or changed, and the arguments of actions are never read.
+	 *
+	 * @return array{applicable:bool,minutes:int,overdue:int,oldest_minutes:int,failed_1h:int,failed_24h:int,hooks:array}
+	 */
+	public static function tasks_status() {
+		$minutes = (int) WWFW_Settings::get( 'tasks_minutes' );
+		$status  = array(
+			'applicable'     => class_exists( 'ActionScheduler' ) && class_exists( 'ActionScheduler_Store' ) && function_exists( 'as_get_datetime_object' ),
+			'minutes'        => $minutes,
+			'overdue'        => 0,
+			'oldest_minutes' => 0,
+			'failed_1h'      => 0,
+			'failed_24h'     => 0,
+			'hooks'          => array(),
+		);
+		if ( ! $status['applicable'] ) {
+			return $status;
+		}
+
+		$store   = ActionScheduler::store();
+		$now     = time();
+		// The stores filter by date only when it is a DateTime object.
+		$overdue = array(
+			'status'       => ActionScheduler_Store::STATUS_PENDING,
+			'date'         => as_get_datetime_object( $now - $minutes * MINUTE_IN_SECONDS ),
+			'date_compare' => '<=',
+		);
+		$failed  = array(
+			'status'           => ActionScheduler_Store::STATUS_FAILED,
+			'modified'         => as_get_datetime_object( $now - DAY_IN_SECONDS ),
+			'modified_compare' => '>=',
+		);
+
+		$status['overdue']    = (int) $store->query_actions( $overdue, 'count' );
+		$status['failed_24h'] = (int) $store->query_actions( $failed, 'count' );
+		if ( $status['failed_24h'] ) {
+			$status['failed_1h'] = (int) $store->query_actions( array_merge( $failed, array( 'modified' => as_get_datetime_object( $now - HOUR_IN_SECONDS ) ) ), 'count' );
+		}
+		if ( $status['overdue'] ) {
+			$oldest = $store->query_actions(
+				array_merge(
+					$overdue,
+					array(
+						'per_page' => 1,
+						'orderby'  => 'date',
+						'order'    => 'ASC',
+					)
+				)
+			);
+			$date   = $oldest ? $store->get_date( reset( $oldest ) ) : null;
+			if ( $date ) {
+				$status['oldest_minutes'] = self::minutes_since( $date->getTimestamp(), $now );
+			}
+		}
+		if ( $status['overdue'] || $status['failed_24h'] ) {
+			$status['hooks'] = self::top_hooks( $store, $overdue, $failed, $now );
+		}
+		return $status;
+	}
+
+	/**
+	 * The hooks with the most overdue and failed actions.
+	 *
+	 * @param ActionScheduler_Store $store   Store.
+	 * @param array                 $overdue Query for overdue actions.
+	 * @param array                 $failed  Query for actions failed in the last 24 hours.
+	 * @param int                   $now     Current time.
+	 * @return array[] Up to TOP_HOOKS entries: hook, overdue, failed, oldest_minutes.
+	 */
+	private static function top_hooks( $store, array $overdue, array $failed, $now ) {
+		global $wpdb;
+		$hooks = array();
+		$add   = static function ( $hook, $field, $count, $oldest = 0 ) use ( &$hooks ) {
+			$hook = (string) $hook;
+			if ( ! isset( $hooks[ $hook ] ) ) {
+				$hooks[ $hook ] = array(
+					'hook'    => $hook,
+					'overdue' => 0,
+					'failed'  => 0,
+					'oldest'  => 0,
+				);
+			}
+			$hooks[ $hook ][ $field ] += (int) $count;
+			if ( $oldest && ( ! $hooks[ $hook ]['oldest'] || $oldest < $hooks[ $hook ]['oldest'] ) ) {
+				$hooks[ $hook ]['oldest'] = (int) $oldest;
+			}
+		};
+
+		if ( $store instanceof ActionScheduler_DBStore && ! empty( $wpdb->actionscheduler_actions ) ) {
+			// One grouped read per kind; the indexes of the Action Scheduler table cover status and dates.
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- read-only count of the Action Scheduler table, no API groups by hook.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT hook, COUNT(*) AS n, MIN(scheduled_date_gmt) AS oldest FROM %i WHERE status = %s AND scheduled_date_gmt <= %s GROUP BY hook ORDER BY n DESC LIMIT 20',
+					$wpdb->actionscheduler_actions,
+					ActionScheduler_Store::STATUS_PENDING,
+					gmdate( 'Y-m-d H:i:s', $overdue['date']->getTimestamp() )
+				),
+				ARRAY_A
+			);
+			foreach ( (array) $rows as $row ) {
+				$add( $row['hook'], 'overdue', $row['n'], strtotime( $row['oldest'] . ' UTC' ) );
+			}
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT hook, COUNT(*) AS n FROM %i WHERE status = %s AND last_attempt_gmt >= %s GROUP BY hook ORDER BY n DESC LIMIT 20',
+					$wpdb->actionscheduler_actions,
+					ActionScheduler_Store::STATUS_FAILED,
+					gmdate( 'Y-m-d H:i:s', $failed['modified']->getTimestamp() )
+				),
+				ARRAY_A
+			);
+			// phpcs:enable
+			foreach ( (array) $rows as $row ) {
+				$add( $row['hook'], 'failed', $row['n'] );
+			}
+		} else {
+			// Other stores: a sample of the oldest 200 actions of each kind through the public API.
+			$sample = array(
+				'per_page' => 200,
+				'orderby'  => 'date',
+				'order'    => 'ASC',
+			);
+			foreach ( $store->query_actions( array_merge( $overdue, $sample ) ) as $id ) {
+				$date = $store->get_date( $id );
+				$add( $store->fetch_action( $id )->get_hook(), 'overdue', 1, $date ? $date->getTimestamp() : 0 );
+			}
+			foreach ( $store->query_actions( array_merge( $failed, $sample ) ) as $id ) {
+				$add( $store->fetch_action( $id )->get_hook(), 'failed', 1 );
+			}
+		}
+
+		usort(
+			$hooks,
+			static function ( $a, $b ) {
+				$diff = ( $b['overdue'] + $b['failed'] ) - ( $a['overdue'] + $a['failed'] );
+				return $diff ? $diff : strcmp( $a['hook'], $b['hook'] );
+			}
+		);
+		$top = array();
+		foreach ( array_slice( $hooks, 0, self::TOP_HOOKS ) as $hook ) {
+			$top[] = array(
+				'hook'           => $hook['hook'],
+				'overdue'        => $hook['overdue'],
+				'failed'         => $hook['failed'],
+				'oldest_minutes' => $hook['oldest'] ? self::minutes_since( $hook['oldest'], $now ) : 0,
+			);
+		}
+		return $top;
+	}
+
+	/**
+	 * Open, update or close the incident for overdue and failed background tasks of every hook.
+	 */
+	public static function check_tasks() {
+		$threshold = (int) WWFW_Settings::get( 'tasks_alert' );
+		if ( $threshold < 1 ) {
+			// Turned off: nothing recovered, so nothing is announced.
+			WWFW_Incidents::close( self::TASKS_KEY, false );
+			return;
+		}
+		$status = self::tasks_status();
+		if ( ! $status['applicable'] ) {
+			return;
+		}
+		if ( $status['overdue'] >= $threshold || $status['failed_1h'] >= $threshold ) {
+			unset( $status['applicable'] );
+			$details = (string) wp_json_encode( $status );
+			WWFW_Incidents::open(
+				array(
+					'key'     => self::TASKS_KEY,
+					'type'    => 'queue_tasks',
+					'details' => $details,
+				)
+			);
+			$open = WWFW_Incidents::find_open( self::TASKS_KEY );
+			if ( $open && $open['details'] !== $details ) {
+				WWFW_Incidents::update( self::TASKS_KEY, $open['opened_at'], array( 'details' => $details ) );
+			}
+		} else {
+			WWFW_Incidents::close( self::TASKS_KEY );
+		}
+	}
+
+	/**
+	 * Whole minutes between a time and now.
+	 *
+	 * @param int $timestamp Earlier time.
+	 * @param int $now       Current time.
+	 * @return int
+	 */
+	private static function minutes_since( $timestamp, $now ) {
+		return max( 0, (int) floor( ( $now - (int) $timestamp ) / MINUTE_IN_SECONDS ) );
+	}
+
+	/**
 	 * Send pending alerts: new incidents, reminders, recoveries.
 	 */
 	public static function dispatch_alerts() {
@@ -261,6 +461,13 @@ class WWFW_Monitor {
 			if ( 'webhook_failing' === $incident['type'] && 'open' === $event ) {
 				if ( self::streak_alerted_after( (int) $incident['webhook_id'], $now - HOUR_IN_SECONDS ) ) {
 					// A flapping receiver: the alert waits until the hour is over or the streak ends.
+					continue;
+				}
+				$fields['alerted_at'] = $now;
+			}
+			if ( 'queue_tasks' === $incident['type'] && 'open' === $event ) {
+				if ( self::tasks_alerted_after( $now - HOUR_IN_SECONDS ) ) {
+					// The queue went back and forth: the alert waits until the hour is over or the problem ends.
 					continue;
 				}
 				$fields['alerted_at'] = $now;
@@ -402,6 +609,21 @@ class WWFW_Monitor {
 	private static function streak_alerted_after( $webhook_id, $after ) {
 		foreach ( WWFW_Incidents::for_webhook( $webhook_id ) as $incident ) {
 			if ( ! empty( $incident['alerted_at'] ) && $incident['alerted_at'] > $after ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether an alert about background tasks was sent after a time.
+	 *
+	 * @param int $after Timestamp.
+	 * @return bool
+	 */
+	private static function tasks_alerted_after( $after ) {
+		foreach ( WWFW_Incidents::all() as $incident ) {
+			if ( 'queue_tasks' === $incident['type'] && ! empty( $incident['alerted_at'] ) && $incident['alerted_at'] > $after ) {
 				return true;
 			}
 		}
