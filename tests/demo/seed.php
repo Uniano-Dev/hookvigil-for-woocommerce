@@ -36,6 +36,16 @@ function demo_orders( array $customers ) {
 	}
 	return $ids;
 }
+function demo_product( $name, $sku, $price, array $props = array(), $class = 'WC_Product_Simple' ) {
+	$p = new $class();
+	$p->set_props( array_merge( array( 'name' => $name, 'sku' => $sku, 'regular_price' => $price ), $props ) );
+	return $p->save();
+}
+function demo_customer( $first, $last ) {
+	$c = new WC_Customer();
+	$c->set_props( array( 'username' => strtolower( $first ), 'password' => wp_generate_password(), 'email' => strtolower( $first ) . '@customer.example', 'first_name' => $first, 'last_name' => $last ) );
+	return $c->save();
+}
 function demo_receiver( $host, $code ) {
 	update_option( 'demo_hosts', array_merge( get_option( 'demo_hosts', array() ), array( $host => $code ) ) );
 }
@@ -65,10 +75,44 @@ demo_deliver( $ledger, array( $orders[5] ), 504 );
 demo_deliver( $ledger, array( $orders[6] ), 200 );
 // Failing right now, still active.
 demo_deliver( $tpl, array_slice( $orders, 0, 4 ), 502 );
+// A marketplace feed of products: seven failed deliveries, then a sale, a new price and a new product.
+update_option( 'woocommerce_manage_stock', 'yes' );
+$size = new WC_Product_Attribute();
+$size->set_name( 'Size' );
+$size->set_options( array( 'M', 'L' ) );
+$size->set_variation( true );
+$jacket   = demo_product( 'Harbor rain jacket', 'HRJ', '', array( 'attributes' => array( $size ) ), 'WC_Product_Variable' );
+$products = array(
+	demo_product( '', 'HRJ-M', '129', array( 'parent_id' => $jacket, 'attributes' => array( 'size' => 'M' ) ), 'WC_Product_Variation' ),
+	demo_product( '', 'HRJ-L', '129', array( 'parent_id' => $jacket, 'attributes' => array( 'size' => 'L' ) ), 'WC_Product_Variation' ),
+	demo_product( 'Canvas tote bag', 'TOTE-01', '24' ),
+	demo_product( 'Enamel mug, navy', 'MUG-NVY', '16', array( 'manage_stock' => true, 'stock_quantity' => 40 ) ),
+	demo_product( 'Rope dog leash', 'LEASH-R', '32' ),
+	demo_product( 'Beeswax candle', 'CNDL-3', '18' ),
+	demo_product( 'Merino beanie, charcoal', 'BEAN-CH', '35' ),
+);
+$lamp     = demo_product( 'Brass storm lantern', 'LAMP-BR', '89', array( 'manage_stock' => true, 'stock_quantity' => 12 ) );
+$blanket  = demo_product( 'Wool deck blanket', 'BLNK-W', '110' );
+$market   = demo_webhook( 'Marketplace product feed', 'product.updated', 'https://feed.harbor-supply.example/products' );
+sleep( 1 );
+demo_deliver( $market, $products, 503 );
+sleep( 1 );
+$sale = wc_create_order();
+$sale->add_product( wc_get_product( $lamp ), 2 );
+$sale->calculate_totals();
+$sale->payment_complete();
+$price = wc_get_product( $blanket );
+$price->set_regular_price( '95' );
+$price->save();
+demo_product( 'Waxed cotton apron', 'APRN-W', '54' );
+sleep( 1 ); // Keep the sale out of the outage below.
 // Seven failed deliveries disable the webhook, then four more orders come in.
 demo_deliver( $erp, $orders, 503 );
 sleep( 1 );
 demo_orders( array( array( 'Liam', 'Novak', 129.00 ), array( 'Sofia', 'Marin', 46.90 ), array( 'Noah', 'Berg', 212.40 ), array( 'Emma', 'Weiss', 58.00 ) ) );
+// Contacts for the newsletter: three customers failed.
+$people = array( demo_customer( 'Maya', 'Fischer' ), demo_customer( 'Jonas', 'Keller' ), demo_customer( 'Clara', 'Rossi' ) );
+demo_deliver( demo_webhook( 'Newsletter contacts', 'customer.updated', 'https://contacts.harbor-supply.example/woo' ), $people, 401 );
 // Background tasks of another plugin: a stock sync that stopped running and review requests that keep failing.
 // Loopback requests are refused here, so the queue never runs and the numbers stay as seeded.
 for ( $i = 0; $i < 18; $i++ ) {
@@ -83,6 +127,7 @@ as_schedule_single_action( time() - 95 * MINUTE_IN_SECONDS, 'harbor_newsletter_d
 WWFW_Monitor::run_checks();
 // The ERP works again, so "Send again" can be tried in the demo. The fulfilment service still fails.
 demo_receiver( 'erp.harbor-supply.example', 200 );
+demo_receiver( 'feed.harbor-supply.example', 200 );
 
 // Telegram configured after the alert went out, so the screen shows a saved (masked) token without a fake send result.
 update_option(

@@ -1,6 +1,6 @@
 <?php
 /**
- * Manual re-sending of one missed order.
+ * Manual re-sending of one missed order, product or customer.
  *
  * @package Hookvigil
  */
@@ -8,8 +8,8 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Sends one listed order once more through the webhook itself. One click is one delivery: nothing is repeated and
- * no other order follows. A failed attempt leaves the webhook as it was.
+ * Sends one listed item once more through the webhook itself. One click is one delivery: nothing is repeated and
+ * no other item follows. A failed attempt leaves the webhook as it was.
  */
 class WWFW_Resend {
 
@@ -39,63 +39,77 @@ class WWFW_Resend {
 	}
 
 	/**
-	 * Orders of an outage, or of the failed deliveries outside any outage, of this webhook.
+	 * Items of an outage, or of the failed deliveries outside any outage, of this webhook.
 	 *
 	 * @param int    $webhook_id Webhook ID.
 	 * @param string $key        Incident key, or the key of the other failed deliveries.
 	 * @param int    $opened     Opening time of the incident.
-	 * @return array{failed:array,skipped:int[],resent:array<int,int>,topic:string}|null
+	 * @return array{failed:array,skipped:int[],resent:array<int,int>,topic:string,resource:string}|null
 	 */
 	public static function orders( $webhook_id, $key, $opened ) {
 		if ( WWFW_Missed_Orders::OTHER_PREFIX . (int) $webhook_id === $key ) {
 			$webhook = wc_get_webhook( $webhook_id );
 			$listed  = WWFW_Missed_Orders::listed( $webhook_id );
 			$failed  = WWFW_Missed_Orders::other_failed( $webhook_id, $listed );
+			$topic   = $webhook ? $webhook->get_topic() : '';
 			return array(
-				'failed'  => $failed,
-				'skipped' => array(),
-				'resent'  => WWFW_Missed_Orders::other_resent( $webhook_id, array_merge( $listed, array_keys( $failed ) ) ),
-				'topic'   => $webhook ? $webhook->get_topic() : '',
+				'failed'   => $failed,
+				'skipped'  => array(),
+				'resent'   => WWFW_Missed_Orders::other_resent( $webhook_id, array_merge( $listed, array_keys( $failed ) ) ),
+				'topic'    => $topic,
+				'resource' => WWFW_Items::resource( $topic ),
 			);
 		}
 		$incident = WWFW_Incidents::find( $key, $opened );
 		if ( ! $incident || (int) $incident['webhook_id'] !== (int) $webhook_id ) {
 			return null;
 		}
-		return array_merge( WWFW_Missed_Orders::collect( $incident ), array( 'topic' => $incident['topic'] ) );
+		return array_merge(
+			WWFW_Missed_Orders::collect( $incident ),
+			array(
+				'topic'    => $incident['topic'],
+				'resource' => WWFW_Items::resource( $incident['topic'] ),
+			)
+		);
 	}
 
 	/**
-	 * Whether orders can be sent again through this webhook.
+	 * Whether items of a kind can be sent again through this webhook.
 	 *
-	 * @param WC_Webhook|null|false $webhook Webhook.
+	 * @param WC_Webhook|null|false $webhook  Webhook.
+	 * @param string                $resource Resource of the listed items.
 	 * @return string Empty, or the reason: no_webhook, topic, paused.
 	 */
-	public static function webhook_refusal( $webhook ) {
+	public static function webhook_refusal( $webhook, $resource = 'order' ) {
 		if ( ! $webhook ) {
 			return 'no_webhook';
 		}
-		if ( ! WWFW_Missed_Orders::supports( $webhook->get_topic() ) ) {
+		if ( '' === $resource || WWFW_Items::resource( $webhook->get_topic() ) !== $resource ) {
 			return 'topic';
 		}
 		return 'paused' === $webhook->get_status() ? 'paused' : '';
 	}
 
 	/**
-	 * Why an order cannot be sent again now.
+	 * Why an item cannot be sent again now.
 	 *
 	 * @param WC_Webhook|null|false $webhook  Webhook.
-	 * @param int                   $order_id Order ID.
+	 * @param int                   $order_id ID of the order, product or customer.
 	 * @param string                $key      Incident key.
 	 * @param int                   $opened   Opening time of the incident.
+	 * @param string                $resource Resource the user was shown.
 	 * @return string Empty, or the reason: no_webhook, topic, paused, done, unlisted, held.
 	 */
-	public static function refusal( $webhook, $order_id, $key, $opened ) {
-		$refusal = self::webhook_refusal( $webhook );
+	public static function refusal( $webhook, $order_id, $key, $opened, $resource = 'order' ) {
+		$refusal = self::webhook_refusal( $webhook, $resource );
 		if ( '' !== $refusal ) {
 			return $refusal;
 		}
 		$orders = self::orders( (int) $webhook->get_id(), $key, $opened );
+		if ( $orders && $orders['resource'] !== $resource ) {
+			// The same number can be an order and a product: never send the one the user did not see.
+			return 'topic';
+		}
 		if ( $orders && isset( $orders['resent'][ $order_id ] ) ) {
 			return 'done';
 		}
@@ -107,23 +121,24 @@ class WWFW_Resend {
 	}
 
 	/**
-	 * Send one order again.
+	 * Send one item again.
 	 *
 	 * @param int    $webhook_id Webhook ID.
-	 * @param int    $order_id   Order ID.
+	 * @param int    $order_id   ID of the order, product or customer.
 	 * @param string $key        Incident key.
 	 * @param int    $opened     Opening time of the incident.
+	 * @param string $resource   Resource the user confirmed: order, product or customer.
 	 * @return array{kind:string,code:string} kind: delivered, failed, unreadable, error, busy or a reason of refusal().
 	 */
-	public static function send( $webhook_id, $order_id, $key, $opened ) {
+	public static function send( $webhook_id, $order_id, $key, $opened, $resource = 'order' ) {
 		require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
 		if ( ! WP_Upgrader::create_lock( self::LOCK, self::LOCK_SECONDS ) ) {
 			return self::result( 'busy' );
 		}
 		try {
 			$webhook = wc_get_webhook( $webhook_id );
-			$refusal = self::refusal( $webhook, $order_id, $key, $opened );
-			return '' === $refusal ? self::deliver( $webhook, $order_id, $key, $opened ) : self::result( $refusal );
+			$refusal = self::refusal( $webhook, $order_id, $key, $opened, $resource );
+			return '' === $refusal ? self::deliver( $webhook, $order_id, $key, $opened, $resource ) : self::result( $refusal );
 		} catch ( Throwable $e ) {
 			WWFW_Plugin::log_error( 'resend', $e );
 			return self::result( 'error' );
@@ -136,12 +151,13 @@ class WWFW_Resend {
 	 * Deliver once and record the result.
 	 *
 	 * @param WC_Webhook $webhook  Webhook.
-	 * @param int        $order_id Order ID.
+	 * @param int        $order_id ID of the order, product or customer.
 	 * @param string     $key      Incident key.
 	 * @param int        $opened   Opening time of the incident.
+	 * @param string     $resource Resource.
 	 * @return array{kind:string,code:string}
 	 */
-	private static function deliver( $webhook, $order_id, $key, $opened ) {
+	private static function deliver( $webhook, $order_id, $key, $opened, $resource ) {
 		$webhook_id = (int) $webhook->get_id();
 		$user_id    = get_current_user_id();
 		$started    = time();
@@ -153,11 +169,11 @@ class WWFW_Resend {
 				$answer = WWFW_Delivery_Log::answer( $response );
 			}
 		};
-		// WooCommerce puts the error text into the body when the webhook's user may not read the order.
+		// WooCommerce puts the error text into the body when the webhook's user may not read the item.
 		$guard = static function ( $payload ) use ( &$unreadable ) {
 			if ( is_array( $payload ) && isset( $payload['code'], $payload['message'] ) && ! isset( $payload['id'] ) ) {
 				$unreadable = true;
-				throw new RuntimeException( 'WooCommerce returned an error instead of the order.' );
+				throw new RuntimeException( 'WooCommerce returned an error instead of the item.' );
 			}
 			return $payload;
 		};
@@ -186,35 +202,36 @@ class WWFW_Resend {
 			return self::result( $unreadable ? 'unreadable' : 'error' );
 		}
 		if ( $answer['success'] ) {
-			self::record_success( $webhook_id, $order_id, $key, $opened, $started );
+			self::record_success( $webhook_id, $order_id, $key, $opened, $started, $resource );
 		} else {
-			self::record_failure( $webhook_id, $order_id, $answer['code'] );
+			self::record_failure( $webhook_id, $order_id, $answer['code'], $resource );
 		}
 		$kind = $answer['success'] ? 'delivered' : 'failed';
 
 		/**
-		 * Fires after an order was sent again by hand.
+		 * Fires after an item was sent again by hand: wwfw_order_resent, wwfw_product_resent, wwfw_customer_resent.
 		 *
 		 * @param int    $webhook_id Webhook ID.
-		 * @param int    $order_id   Order ID.
+		 * @param int    $order_id   ID of the order, product or customer.
 		 * @param string $kind       delivered|failed.
 		 * @param string $code       HTTP status or error code.
 		 */
-		do_action( 'wwfw_order_resent', $webhook_id, $order_id, $kind, $answer['code'] );
+		do_action( "wwfw_{$resource}_resent", $webhook_id, $order_id, $kind, $answer['code'] );
 
 		return self::result( $kind, $answer['code'] );
 	}
 
 	/**
-	 * Mark the order as delivered again.
+	 * Mark the item as delivered again.
 	 *
 	 * @param int    $webhook_id Webhook ID.
-	 * @param int    $order_id   Order ID.
+	 * @param int    $order_id   ID of the order, product or customer.
 	 * @param string $key        Incident key.
 	 * @param int    $opened     Opening time of the incident.
 	 * @param int    $time       Time of the delivery.
+	 * @param string $resource   Resource.
 	 */
-	private static function record_success( $webhook_id, $order_id, $key, $opened, $time ) {
+	private static function record_success( $webhook_id, $order_id, $key, $opened, $time, $resource ) {
 		$incident = WWFW_Incidents::find( $key, $opened );
 		$failures = self::state( 'resend_failed' );
 		unset( $failures[ $webhook_id ] );
@@ -224,8 +241,10 @@ class WWFW_Resend {
 			$resent[ $order_id ] = $time;
 			WWFW_Incidents::update( $key, $opened, array( 'resent' => $resent ) );
 		} else {
-			$state['resent_other']                             = self::state( 'resent_other' );
-			$state['resent_other'][ $webhook_id ][ $order_id ] = $time;
+			$marks                 = WWFW_Missed_Orders::marks_key( $webhook_id, $resource );
+			$state['resent_other'] = self::state( 'resent_other' );
+
+			$state['resent_other'][ $marks ][ $order_id ] = $time;
 		}
 		WWFW_Plugin::update_state( $state );
 	}
@@ -234,17 +253,18 @@ class WWFW_Resend {
 	 * Remember the failed attempt and take it out of WooCommerce's failure counter.
 	 *
 	 * @param int    $webhook_id Webhook ID.
-	 * @param int    $order_id   Order ID.
+	 * @param int    $order_id   ID of the order, product or customer.
 	 * @param string $code       HTTP status or error code.
+	 * @param string $resource   Resource.
 	 */
-	private static function record_failure( $webhook_id, $order_id, $code ) {
+	private static function record_failure( $webhook_id, $order_id, $code, $resource ) {
 		$webhook = wc_get_webhook( $webhook_id );
 		if ( $webhook && (int) $webhook->get_failure_count() > 0 ) {
 			$webhook->set_failure_count( (int) $webhook->get_failure_count() - 1 );
 			$webhook->save();
 		}
 		$failures                = self::state( 'resend_failed' );
-		$failures[ $webhook_id ] = array( (int) $order_id, $code, time() );
+		$failures[ $webhook_id ] = array( (int) $order_id, $code, time(), $resource );
 		WWFW_Plugin::update_state( array( 'resend_failed' => $failures ) );
 	}
 
@@ -252,14 +272,16 @@ class WWFW_Resend {
 	 * The last failed attempt of a webhook, if it is recent and nothing was delivered by hand since.
 	 *
 	 * @param int $webhook_id Webhook ID.
-	 * @return array|null [ order ID, code, time ].
+	 * @return array|null [ ID, code, time, resource ].
 	 */
 	public static function last_failure( $webhook_id ) {
 		$failures = self::state( 'resend_failed' );
 		if ( empty( $failures[ $webhook_id ] ) || $failures[ $webhook_id ][2] < time() - self::FAILURE_SHOWN ) {
 			return null;
 		}
-		return $failures[ $webhook_id ];
+		$failure    = $failures[ $webhook_id ];
+		$failure[3] = isset( $failure[3] ) ? $failure[3] : 'order';
+		return $failure;
 	}
 
 	/**
@@ -268,15 +290,15 @@ class WWFW_Resend {
 	public static function prune() {
 		$cutoff = time() - (int) WWFW_Settings::get( 'retention_days' ) * DAY_IN_SECONDS;
 		$marks  = array();
-		foreach ( self::state( 'resent_other' ) as $webhook_id => $orders ) {
-			$orders = array_filter(
-				$orders,
+		foreach ( self::state( 'resent_other' ) as $key => $items ) {
+			$items = array_filter(
+				$items,
 				static function ( $time ) use ( $cutoff ) {
 					return $time >= $cutoff;
 				}
 			);
-			if ( $orders ) {
-				$marks[ $webhook_id ] = $orders;
+			if ( $items ) {
+				$marks[ $key ] = $items;
 			}
 		}
 		$failures = array_filter(
@@ -296,20 +318,22 @@ class WWFW_Resend {
 	/**
 	 * Keep a result for the notice on the next page of this user.
 	 *
-	 * @param int   $webhook_id Webhook ID.
-	 * @param int   $order_id   Order ID.
-	 * @param array $result     Result of send().
+	 * @param int    $webhook_id Webhook ID.
+	 * @param int    $order_id   ID of the order, product or customer.
+	 * @param array  $result     Result of send().
+	 * @param string $resource   Resource.
 	 */
-	public static function store_result( $webhook_id, $order_id, array $result ) {
+	public static function store_result( $webhook_id, $order_id, array $result, $resource = 'order' ) {
 		update_user_meta(
 			get_current_user_id(),
 			self::RESULT_META,
 			array(
-				'kind'    => $result['kind'],
-				'code'    => $result['code'],
-				'order'   => (int) $order_id,
-				'webhook' => (int) $webhook_id,
-				'time'    => time(),
+				'kind'     => $result['kind'],
+				'code'     => $result['code'],
+				'order'    => (int) $order_id,
+				'resource' => $resource,
+				'webhook'  => (int) $webhook_id,
+				'time'     => time(),
 			)
 		);
 	}
@@ -325,6 +349,8 @@ class WWFW_Resend {
 			return null;
 		}
 		delete_user_meta( get_current_user_id(), self::RESULT_META );
+		// A result stored by 0.6.0 is about an order.
+		$result['resource'] = isset( $result['resource'] ) ? $result['resource'] : 'order';
 		return $result['time'] >= time() - 5 * MINUTE_IN_SECONDS ? $result : null;
 	}
 

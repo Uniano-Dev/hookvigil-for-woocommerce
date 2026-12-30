@@ -7,76 +7,6 @@ t_section( 'Manual re-send' );
 t_enable_all_channels();
 t_reset_capture();
 
-// Every request that leaves WooCommerce, in order.
-$GLOBALS['wwfw_sent'] = array();
-$count_requests       = static function ( $pre, $args, $url ) {
-	$GLOBALS['wwfw_sent'][] = array( $url, isset( $args['body'] ) ? $args['body'] : '', isset( $args['headers'] ) ? $args['headers'] : array() );
-	return $pre;
-};
-add_filter( 'pre_http_request', $count_requests, 1, 3 );
-
-/**
- * Number of requests since the last call.
- */
-function t_sent() {
-	$sent                 = $GLOBALS['wwfw_sent'];
-	$GLOBALS['wwfw_sent'] = array();
-	return $sent;
-}
-
-/**
- * Call the admin-post handler. Returns "redirect: url" or "die: code".
- */
-function t_post_resend( $webhook_id, $order_id, $key, $opened, array $with = array() ) {
-	$with = array_merge(
-		array(
-			'method' => 'POST',
-			'nonce'  => wp_create_nonce( 'wwfw_resend_' . $webhook_id . '_' . $order_id ),
-		),
-		$with
-	);
-	$_POST = array(
-		'webhook_id' => (string) $webhook_id,
-		'order_id'   => (string) $order_id,
-		'incident'   => $key,
-		'opened'     => (string) $opened,
-		'_wpnonce'   => $with['nonce'],
-	);
-	$_REQUEST                  = $_POST;
-	$_SERVER['REQUEST_METHOD'] = $with['method'];
-	$redirect                  = static function ( $url ) {
-		throw new RuntimeException( 'redirect: ' . $url );
-	};
-	$die                       = static function () {
-		return static function ( $message, $title = '', $args = array() ) {
-			$code = is_int( $title ) ? $title : ( is_int( $args ) ? $args : ( isset( $args['response'] ) ? $args['response'] : 500 ) );
-			throw new RuntimeException( 'die: ' . $code );
-		};
-	};
-	add_filter( 'wp_redirect', $redirect );
-	add_filter( 'wp_die_handler', $die );
-	$result = 'nothing happened';
-	try {
-		WWFW_Admin::handle_resend();
-	} catch ( RuntimeException $e ) {
-		$result = $e->getMessage();
-	}
-	remove_filter( 'wp_redirect', $redirect );
-	remove_filter( 'wp_die_handler', $die );
-	$_POST                     = array();
-	$_REQUEST                  = array();
-	$_SERVER['REQUEST_METHOD'] = 'GET';
-	return $result;
-}
-
-/**
- * Text of the result notice, read the way the page shows it.
- */
-function t_resend_notice() {
-	$html = t_page( array() );
-	return preg_match( '#<div class="notice notice-(success|error|warning) is-dismissible"><p>(.*?)</p></div>#s', $html, $m ) ? $m[1] . ': ' . html_entity_decode( $m[2], ENT_QUOTES ) : '';
-}
-
 // An outage with seven failed and three skipped orders.
 t_receiver( 503 );
 $hook   = t_make_webhook( 'Resend ERP', 'order.created', 'switch-receiver.example.com' );
@@ -402,5 +332,4 @@ t_assert( false === strpos( $stored, 'buyer@example.com' ) && false === strpos( 
 // Leave something for the uninstall check.
 WWFW_Resend::store_result( $heal, $three[0], array( 'kind' => 'delivered', 'code' => '200' ) );
 WP_Upgrader::create_lock( WWFW_Resend::LOCK, 120 );
-remove_filter( 'pre_http_request', $count_requests, 1 );
 t_receiver( 200 );

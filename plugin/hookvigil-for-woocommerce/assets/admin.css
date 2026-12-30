@@ -68,6 +68,7 @@
 .wwfw-orders { margin: 0 0 8px; border-top: 1px solid #f0f0f1; }
 .wwfw-orders li { display: flex; align-items: center; gap: 12px; margin: 0; padding: 5px 0; border-bottom: 1px solid #f0f0f1; }
 .wwfw-order { flex: none; min-width: 64px; font-weight: 600; }
+.wwfw-product { flex: 0 1 40%; overflow-wrap: anywhere; }
 .wwfw-order-why, .wwfw-facts dd { text-wrap: balance; }
 .wwfw-order-why { flex: 1; min-width: 0; color: #50575e; overflow-wrap: anywhere; }
 .wwfw-orders .button { flex: none; }

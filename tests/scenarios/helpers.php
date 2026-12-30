@@ -46,15 +46,18 @@ $GLOBALS['wwfw_t'] = array(
 );
 
 /**
- * Record an assertion.
+ * Record an assertion. $seen is printed when it fails.
  */
-function t_assert( $cond, $msg ) {
+function t_assert( $cond, $msg, $seen = null ) {
 	if ( $cond ) {
 		++$GLOBALS['wwfw_t']['pass'];
 		echo "PASS: {$msg}\n";
 	} else {
 		++$GLOBALS['wwfw_t']['fail'];
 		echo "FAIL: {$msg}\n";
+		if ( null !== $seen ) {
+			echo '  SEEN: ' . substr( is_string( $seen ) ? $seen : (string) wp_json_encode( $seen, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ), 0, 3000 ) . "\n";
+		}
 	}
 }
 
@@ -116,6 +119,20 @@ add_filter(
 			'cookies'  => array(),
 			'filename' => null,
 		);
+	},
+	10,
+	3
+);
+
+// Errors the plugin writes to the WooCommerce log, for the SEEN lines.
+$GLOBALS['wwfw_log'] = array();
+add_filter(
+	'woocommerce_logger_log_message',
+	static function ( $message, $level, $context ) {
+		if ( isset( $context['source'] ) && 'hookvigil' === $context['source'] ) {
+			$GLOBALS['wwfw_log'][] = $message;
+		}
+		return $message;
 	},
 	10,
 	3
@@ -206,15 +223,15 @@ function t_page( array $args ) {
 }
 
 /**
- * Rows of a CSV download.
+ * Rows of a CSV download: 12 columns for orders, 13 for products, 9 for customers.
  */
-function t_csv( $method, $arg ) {
+function t_csv( $method, $arg, $columns = 12 ) {
 	ob_start();
 	@call_user_func( array( 'WWFW_Missed_Orders', $method ), $arg ); // phpcs:ignore -- headers cannot be sent in CLI.
 	$rows = array();
 	foreach ( explode( "\n", trim( ob_get_clean() ) ) as $line ) {
 		$row = str_getcsv( $line, ',', '"', '' );
-		if ( 12 === count( $row ) ) {
+		if ( $columns === count( $row ) ) {
 			$rows[] = $row;
 		}
 	}
@@ -241,6 +258,79 @@ function t_fail_until_disabled( $webhook_id, $arg, $max = 15 ) {
 		}
 	}
 	return -1;
+}
+
+// Every request that leaves WooCommerce, in order.
+$GLOBALS['wwfw_sent'] = array();
+$count_requests       = static function ( $pre, $args, $url ) {
+	$GLOBALS['wwfw_sent'][] = array( $url, isset( $args['body'] ) ? $args['body'] : '', isset( $args['headers'] ) ? $args['headers'] : array() );
+	return $pre;
+};
+add_filter( 'pre_http_request', $count_requests, 1, 3 );
+
+/**
+ * Number of requests since the last call.
+ */
+function t_sent() {
+	$sent                 = $GLOBALS['wwfw_sent'];
+	$GLOBALS['wwfw_sent'] = array();
+	return $sent;
+}
+
+/**
+ * Call the admin-post handler; `resource` in $with for a product or customer. Returns "redirect: url" or "die: code".
+ */
+function t_post_resend( $webhook_id, $order_id, $key, $opened, array $with = array() ) {
+	$with = array_merge(
+		array(
+			'method' => 'POST',
+			'nonce'  => wp_create_nonce( 'wwfw_resend_' . $webhook_id . '_' . $order_id . ( isset( $with['resource'] ) ? '_' . $with['resource'] : '' ) ),
+		),
+		$with
+	);
+	$_POST = array(
+		'webhook_id' => (string) $webhook_id,
+		'order_id'   => (string) $order_id,
+		'incident'   => $key,
+		'opened'     => (string) $opened,
+		'_wpnonce'   => $with['nonce'],
+	);
+	if ( isset( $with['resource'] ) ) {
+		$_POST['resource'] = $with['resource'];
+	}
+	$_REQUEST                  = $_POST;
+	$_SERVER['REQUEST_METHOD'] = $with['method'];
+	$redirect                  = static function ( $url ) {
+		throw new RuntimeException( 'redirect: ' . $url );
+	};
+	$die                       = static function () {
+		return static function ( $message, $title = '', $args = array() ) {
+			$code = is_int( $title ) ? $title : ( is_int( $args ) ? $args : ( isset( $args['response'] ) ? $args['response'] : 500 ) );
+			throw new RuntimeException( 'die: ' . $code );
+		};
+	};
+	add_filter( 'wp_redirect', $redirect );
+	add_filter( 'wp_die_handler', $die );
+	$result = 'nothing happened';
+	try {
+		WWFW_Admin::handle_resend();
+	} catch ( RuntimeException $e ) {
+		$result = $e->getMessage();
+	}
+	remove_filter( 'wp_redirect', $redirect );
+	remove_filter( 'wp_die_handler', $die );
+	$_POST                     = array();
+	$_REQUEST                  = array();
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	return $result;
+}
+
+/**
+ * Text of the result notice, read the way the page shows it.
+ */
+function t_resend_notice() {
+	$html = t_page( array() );
+	return preg_match( '#<div class="notice notice-(success|error|warning) is-dismissible"><p>(.*?)</p></div>#s', $html, $m ) ? $m[1] . ': ' . html_entity_decode( $m[2], ENT_QUOTES ) : '';
 }
 
 function t_enable_all_channels() {

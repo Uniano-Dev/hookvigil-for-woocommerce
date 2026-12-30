@@ -207,7 +207,7 @@ t_reset_capture();
 WWFW_Monitor::run_checks();
 t_assert( array( 'webhook_disabled:recovered' ) === t_alerts_of( $core ) && null === WWFW_Incidents::find_open( 'webhook_failing:' . $core ), 're-enabled without a reset: no early alert for old failures' );
 
-// Off, and topics that are not orders.
+// Off, and topics without a list.
 update_option( WWFW_Settings::OPTION, array_merge( get_option( WWFW_Settings::OPTION ), array( 'streak_alert' => 0 ) ) );
 $off = t_failing_webhook( 'Off', 'order.created', 5 );
 WWFW_Monitor::check_webhooks();
@@ -215,17 +215,17 @@ t_assert( array() === WWFW_Incidents::for_webhook( $off ), '0 turns early alerts
 t_assert( null === WWFW_Incidents::find_open( 'webhook_failing:' . $scan ), 'and closes open streaks' );
 t_enable_all_channels();
 
-$product    = new WC_Product_Simple();
-$product->set_name( 'Test product' );
-$product_id = $product->save();
-$feed       = t_make_webhook( 'Early feed', 'product.updated', 'switch-receiver.example.com' );
+$coupon    = new WC_Coupon();
+$coupon->set_code( 'early-feed' );
+$coupon_id = $coupon->save();
+$feed      = t_make_webhook( 'Early feed', 'coupon.updated', 'switch-receiver.example.com' );
 t_receiver( 503 );
 for ( $i = 0; $i < 3; $i++ ) {
-	t_deliver( $feed, $product_id );
+	t_deliver( $feed, $coupon_id );
 }
 $incident = WWFW_Incidents::find_open( 'webhook_failing:' . $feed );
 $alert    = $incident ? WWFW_Alert::for_incident( $incident, 'open' ) : array( 'text' => '' );
-t_assert( $incident && false === strpos( $alert['text'], 'Orders not delivered' ) && false !== strpos( $alert['text'], 'Failed in a row: 3' ), 'other topics are alerted without an order count' );
+t_assert( $incident && false === strpos( $alert['text'], 'not delivered' ) && false !== strpos( $alert['text'], 'Failed in a row: 3' ), 'topics without a list are alerted without a count' );
 t_assert( false !== strpos( t_page( array( 'webhook' => $feed ) ), 'Every delivery in the period above failed' ), 'other topics: the page says what is known' );
 
 // The real limit of the shop.

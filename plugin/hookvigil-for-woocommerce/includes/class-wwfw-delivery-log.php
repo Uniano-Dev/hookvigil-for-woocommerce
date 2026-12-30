@@ -76,7 +76,7 @@ class WWFW_Delivery_Log {
 				array(
 					'webhook_id'  => absint( $webhook_id ),
 					'topic'       => $topic,
-					'resource_id' => is_numeric( $arg ) ? absint( $arg ) : 0,
+					'resource_id' => self::resource_id( $arg ),
 					'status_code' => $answer['code'],
 					'success'     => $success ? 1 : 0,
 					'duration_ms' => (int) round( (float) $duration * 1000 ),
@@ -90,6 +90,19 @@ class WWFW_Delivery_Log {
 		} catch ( Throwable $e ) {
 			WWFW_Plugin::log_error( 'capture', $e );
 		}
+	}
+
+	/**
+	 * ID of the delivered resource. Another plugin may pass the product or order itself.
+	 *
+	 * @param mixed $arg Argument of the delivery.
+	 * @return int
+	 */
+	private static function resource_id( $arg ) {
+		if ( $arg instanceof WC_Data ) {
+			$arg = $arg->get_id();
+		}
+		return is_numeric( $arg ) ? absint( $arg ) : 0;
 	}
 
 	/**
@@ -201,34 +214,43 @@ class WWFW_Delivery_Log {
 
 	/**
 	 * Resources whose last delivery to a webhook failed, with the last response code and the time of that attempt.
+	 * Rows of another resource never count: the topic of a webhook can change, and the same number may be an order and
+	 * a product.
 	 *
-	 * @param int $webhook_id Webhook ID.
-	 * @param int $since      Failures from this time on.
-	 * @param int $first_row  Failures from this row ID on (0 = any).
-	 * @param int $last_row   Failures up to this row ID (0 = any).
-	 * @param int $until      Failures up to this time (0 = now).
-	 * @param int $limit      Maximum number of resources.
+	 * @param int    $webhook_id Webhook ID.
+	 * @param string $resource   Resource: order, product or customer.
+	 * @param int    $since      Failures from this time on.
+	 * @param int    $first_row  Failures from this row ID on (0 = any).
+	 * @param int    $last_row   Failures up to this row ID (0 = any).
+	 * @param int    $until      Failures up to this time (0 = now).
+	 * @param int    $limit      Maximum number of resources.
 	 * @return array<int,array{0:string,1:int}>
 	 */
-	public static function failed_resources( $webhook_id, $since, $first_row, $last_row, $until, $limit ) {
+	public static function failed_resources( $webhook_id, $resource, $since, $first_row, $last_row, $until, $limit ) {
 		global $wpdb;
-		$table = self::table();
+		$table   = self::table();
+		$created = $resource . '.created';
+		$updated = $resource . '.updated';
 
 		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, live data.
 		$rows = $wpdb->get_results(
 			$wpdb->prepare(
 				"SELECT d.resource_id, d.status_code, d.created_at FROM %i d
-				INNER JOIN ( SELECT MAX(id) AS last_id FROM %i WHERE webhook_id = %d AND success = 0 AND resource_id > 0 AND created_at >= %s AND created_at <= %s AND id >= %d AND id <= %d GROUP BY resource_id ) f ON f.last_id = d.id
-				WHERE NOT EXISTS ( SELECT 1 FROM %i s WHERE s.webhook_id = d.webhook_id AND s.resource_id = d.resource_id AND s.success = 1 AND s.id > d.id )
+				INNER JOIN ( SELECT MAX(id) AS last_id FROM %i WHERE webhook_id = %d AND success = 0 AND resource_id > 0 AND topic IN ( %s, %s ) AND created_at >= %s AND created_at <= %s AND id >= %d AND id <= %d GROUP BY resource_id ) f ON f.last_id = d.id
+				WHERE NOT EXISTS ( SELECT 1 FROM %i s WHERE s.webhook_id = d.webhook_id AND s.resource_id = d.resource_id AND s.success = 1 AND s.id > d.id AND s.topic IN ( %s, %s ) )
 				ORDER BY d.id LIMIT %d",
 				$table,
 				$table,
 				$webhook_id,
+				$created,
+				$updated,
 				gmdate( 'Y-m-d H:i:s', $since ),
 				gmdate( 'Y-m-d H:i:s', $until ? $until : time() + DAY_IN_SECONDS ),
 				$first_row,
 				$last_row ? $last_row : PHP_INT_MAX,
 				$table,
+				$created,
+				$updated,
 				$limit
 			)
 		);
@@ -244,18 +266,19 @@ class WWFW_Delivery_Log {
 	/**
 	 * Which of these resources have a successful delivery in the log.
 	 *
-	 * @param int   $webhook_id Webhook ID.
-	 * @param int[] $ids        Resource IDs.
+	 * @param int    $webhook_id Webhook ID.
+	 * @param string $resource   Resource: order, product or customer.
+	 * @param int[]  $ids        Resource IDs.
 	 * @return int[]
 	 */
-	public static function delivered_resources( $webhook_id, array $ids ) {
+	public static function delivered_resources( $webhook_id, $resource, array $ids ) {
 		global $wpdb;
 		$delivered = array();
 		foreach ( array_chunk( array_map( 'absint', $ids ), 200 ) as $chunk ) {
 			$in = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
 			// phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders, PluginCheck.Security.DirectDB.UnescapedDBParameter -- custom table; $in is a list of %d placeholders.
 			$rows = $wpdb->get_col(
-				$wpdb->prepare( "SELECT DISTINCT resource_id FROM %i WHERE webhook_id = %d AND success = 1 AND resource_id IN ( {$in} )", array_merge( array( self::table(), $webhook_id ), $chunk ) )
+				$wpdb->prepare( "SELECT DISTINCT resource_id FROM %i WHERE webhook_id = %d AND success = 1 AND topic IN ( %s, %s ) AND resource_id IN ( {$in} )", array_merge( array( self::table(), $webhook_id, $resource . '.created', $resource . '.updated' ), $chunk ) )
 			);
 			// phpcs:enable
 			$delivered = array_merge( $delivered, array_map( 'absint', $rows ) );

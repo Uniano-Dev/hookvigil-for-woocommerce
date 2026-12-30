@@ -34,5 +34,5 @@ $lines = array_values( array_filter( explode( "\n", trim( $csv ) ), static funct
 } ) );
 t_assert( 5 === count( $lines ) && 0 === strpos( $lines[0], 'order_id' ), 'CSV has a header and 4 order rows' );
 
-$other = t_make_webhook( 'Products feed', 'product.updated', 'failing-receiver.example.com' );
-t_assert( array() === WWFW_Missed_Orders::order_ids( array( 'topic' => 'product.updated', 'opened_at' => time() - 60, 'closed_at' => 0, 'webhook_id' => $other ) ), 'non-order topics return no order list' );
+$other = t_make_webhook( 'Coupons feed', 'coupon.updated', 'failing-receiver.example.com' );
+t_assert( array() === WWFW_Missed_Orders::order_ids( array( 'topic' => 'coupon.updated', 'opened_at' => time() - 60, 'closed_at' => 0, 'webhook_id' => $other ) ), 'other topics return no list' );

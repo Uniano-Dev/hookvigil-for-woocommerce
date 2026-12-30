@@ -72,6 +72,7 @@ class WWFW_Alert {
 		$button  = array( __( 'Open webhook details', 'hookvigil-for-woocommerce' ), $details );
 		$since   = self::format_time( (int) $incident['opened_at'], ! $incident['closed_at'] ) . ( $incident['opened_approx'] ? ' ' . __( '(approx.)', 'hookvigil-for-woocommerce' ) : '' );
 		$missed  = self::missed_row( $incident );
+		$kind    = WWFW_Items::resource( $incident['topic'] );
 
 		if ( 'webhook_failing' === $incident['type'] ) {
 			return self::finish( self::failing( $incident, $event, $name, $host, $since, $missed, $button ), $incident, $event );
@@ -85,7 +86,7 @@ class WWFW_Alert {
 				array( __( 'Outage', 'hookvigil-for-woocommerce' ), sprintf( __( '%1$s to %2$s', 'hookvigil-for-woocommerce' ), $since, self::format_time( (int) $incident['closed_at'] ) ) ),
 			);
 			if ( $missed ) {
-				$rows[] = array( __( 'Orders not delivered during the outage', 'hookvigil-for-woocommerce' ), $missed );
+				$rows[] = array( WWFW_Items::text( $kind, 'missed_outage' ), $missed );
 			}
 			$alert = array(
 				/* translators: 1: store name, 2: webhook name */
@@ -95,7 +96,7 @@ class WWFW_Alert {
 				/* translators: %s: webhook name */
 				'intro'   => sprintf( __( 'The webhook "%s" is active again. New events are delivered from now on.', 'hookvigil-for-woocommerce' ), $name ),
 				'rows'    => $rows,
-				'note'    => $missed ? __( 'Events from the outage were not sent again. The webhook page lists the affected orders and offers a CSV.', 'hookvigil-for-woocommerce' ) : '',
+				'note'    => $missed ? WWFW_Items::text( $kind, 'note_outage' ) : '',
 				'button'  => $button,
 			);
 			return self::finish( $alert, $incident, $event );
@@ -113,7 +114,7 @@ class WWFW_Alert {
 		}
 		$rows[] = array( __( 'Disabled at', 'hookvigil-for-woocommerce' ), $since );
 		if ( $missed ) {
-			$rows[] = array( __( 'Orders not delivered so far', 'hookvigil-for-woocommerce' ), $missed );
+			$rows[] = array( WWFW_Items::text( $kind, 'missed_so_far' ), $missed );
 		}
 		$alert = array(
 			/* translators: 1: store name, 2: "Webhook disabled" or "Still disabled", 3: webhook name, 4: topic, 5: host */
@@ -137,12 +138,13 @@ class WWFW_Alert {
 	 * @param string $name     Webhook name.
 	 * @param string $host     Receiving host.
 	 * @param string $since    Formatted time of the first failure.
-	 * @param string $missed   Number of lost orders, '' for other topics.
+	 * @param string $missed   Number of lost items, '' for topics without a list.
 	 * @param array  $button   Button.
 	 * @return array
 	 */
 	private static function failing( array $incident, $event, $name, $host, $since, $missed, array $button ) {
 		$store = self::store_name();
+		$kind  = WWFW_Items::resource( $incident['topic'] );
 
 		if ( 'recovered' === $event ) {
 			$rows = array(
@@ -152,7 +154,7 @@ class WWFW_Alert {
 				array( __( 'Deliveries failed', 'hookvigil-for-woocommerce' ), sprintf( __( '%1$s to %2$s', 'hookvigil-for-woocommerce' ), $since, self::format_time( (int) $incident['closed_at'] ) ) ),
 			);
 			if ( '' !== $missed ) {
-				$rows[] = array( __( 'Orders not delivered', 'hookvigil-for-woocommerce' ), $missed );
+				$rows[] = array( WWFW_Items::text( $kind, 'missed' ), $missed );
 			}
 			return array(
 				/* translators: 1: store name, 2: webhook name */
@@ -162,7 +164,7 @@ class WWFW_Alert {
 				/* translators: %s: webhook name */
 				'intro'   => sprintf( __( 'The webhook "%s" delivers again. It was not disabled.', 'hookvigil-for-woocommerce' ), $name ),
 				'rows'    => $rows,
-				'note'    => '' !== $missed ? __( 'WooCommerce does not repeat failed deliveries. The webhook page lists the affected orders and offers a CSV.', 'hookvigil-for-woocommerce' ) : __( 'WooCommerce does not repeat failed deliveries.', 'hookvigil-for-woocommerce' ),
+				'note'    => '' !== $missed ? WWFW_Items::text( $kind, 'note_failing' ) : __( 'WooCommerce does not repeat failed deliveries.', 'hookvigil-for-woocommerce' ),
 				'button'  => $button,
 			);
 		}
@@ -182,7 +184,7 @@ class WWFW_Alert {
 		}
 		$rows[] = array( __( 'Failing since', 'hookvigil-for-woocommerce' ), $since );
 		if ( '' !== $missed ) {
-			$rows[] = array( __( 'Orders not delivered so far', 'hookvigil-for-woocommerce' ), $missed );
+			$rows[] = array( WWFW_Items::text( $kind, 'missed_so_far' ), $missed );
 		}
 		$reminder = ( 'reminder' === $event );
 		$prefix   = $reminder ? __( 'Still failing', 'hookvigil-for-woocommerce' ) : __( 'Deliveries failing', 'hookvigil-for-woocommerce' );
@@ -589,7 +591,8 @@ class WWFW_Alert {
 	}
 
 	/**
-	 * "N" or "1,000+" orders missed for order topics, with the split when both reasons apply; '' for other topics.
+	 * "N" or "1,000+" missed orders, products or customers, with the split when both reasons apply; '' for topics
+	 * without a list.
 	 *
 	 * @param array $incident Incident.
 	 * @return string
@@ -603,7 +606,7 @@ class WWFW_Alert {
 		$skipped = count( $orders['skipped'] );
 		$total   = number_format_i18n( $failed + $skipped ) . ( $failed + $skipped >= WWFW_Missed_Orders::LIMIT ? '+' : '' );
 		if ( $failed && $skipped ) {
-			/* translators: 1: total number of orders, 2: orders whose delivery failed, 3: orders created or changed while the webhook was disabled */
+			/* translators: 1: total number of orders, products or customers, 2: those whose delivery failed, 3: those created or changed while the webhook was disabled */
 			return sprintf( __( '%1$s (%2$s failed, %3$s while disabled)', 'hookvigil-for-woocommerce' ), $total, number_format_i18n( $failed ), number_format_i18n( $skipped ) );
 		}
 		return $total;

@@ -164,9 +164,9 @@ t_deliver( $off, $ok_order );
 t_assert( array() === WWFW_Incidents::for_webhook( $off ) && array_keys( WWFW_Missed_Orders::other_failed( $off, array() ) ) === $off_orders, 'with the early alert off, the orders are under Other failed deliveries' );
 t_enable_all_channels();
 
-// Non-order topics: nothing to list, no error.
-$products = t_make_webhook( 'Products 09', 'product.updated', 'switch-receiver.example.com' );
-t_assert( false === strpos( t_page( array( 'webhook' => $products ) ), 'Other failed deliveries' ), 'no order list for other topics' );
+// Topics without a list: nothing to show, no error.
+$coupons = t_make_webhook( 'Coupons 09', 'coupon.updated', 'switch-receiver.example.com' );
+t_assert( false === strpos( t_page( array( 'webhook' => $coupons ) ), 'Other failed deliveries' ), 'no list for topics without one' );
 
 // Cap: open incidents are never dropped.
 $stored = get_option( WWFW_Incidents::OPTION );
